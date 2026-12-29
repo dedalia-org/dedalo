@@ -53,6 +53,10 @@ const ROOT = join(import.meta.dir, '..', '..');
  * here, unless it genuinely has no second store.
  */
 const EXEMPT: Readonly<Record<string, string>> = {
+	'src/core/area_maintenance/widgets/tool_stores.ts':
+		"inspectStore: asks one tool's artifactStore door what its ONE store directory says of itself (owner marker, size) — a panel read; no second store is compared",
+	'tools/tool_export/server/store_owner.ts':
+		"inspectExportStore: reads ONE store, the export directory, and its owner marker against this installation's own identity — no second store, nothing reconciled",
 	'src/core/install/db_restore.ts':
 		"inspectTargetDatabase: the terminal installer's PREFLIGHT over ONE store (the target database's own catalog — objects, extensions, stamp, sessions); it reconciles nothing and has no second store",
 	'src/core/install/executor.ts':

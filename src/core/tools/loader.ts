@@ -26,6 +26,7 @@ import {
 	LIFECYCLE_KEYS,
 	TOOL_ROUTE_RESERVED_SEGMENTS,
 	type ToolActionSpec,
+	type ToolArtifactStore,
 	type ToolHttpRoute,
 	type ToolServerModule,
 } from './module.ts';
@@ -209,6 +210,7 @@ function validateBootAndRoutes(module: ToolServerModule): void {
 			throw invalidToolModule(`tool.${hook} must be a function`);
 		}
 	}
+	validateArtifactStore(module.artifactStore);
 	if (module.httpRoutes === undefined) return;
 	if (!Array.isArray(module.httpRoutes)) {
 		throw invalidToolModule('tool.httpRoutes must be an array');
@@ -216,6 +218,14 @@ function validateBootAndRoutes(module: ToolServerModule): void {
 	for (const route of module.httpRoutes) {
 		validateHttpRoute(route);
 		assertRoutePosture(route);
+	}
+}
+
+/** The optional `artifactStore` facet: both of its functions, or none of it. */
+function validateArtifactStore(store: ToolServerModule['artifactStore']): void {
+	if (store === undefined) return;
+	if (typeof store?.inspect !== 'function' || typeof store.setAside !== 'function') {
+		throw invalidToolModule('tool.artifactStore must have the functions inspect and setAside');
 	}
 }
 
@@ -466,6 +476,13 @@ export async function startToolBootHooks(): Promise<(() => void)[]> {
 		if (stop !== null) stops.push(stop);
 	}
 	return stops;
+}
+
+/** Every loaded tool that keeps a store on disk (module.ts artifactStore), by name. */
+export async function toolArtifactStores(): Promise<{ tool: string; store: ToolArtifactStore }[]> {
+	return [...(await loadToolModules())].flatMap(([tool, { module }]) =>
+		module.artifactStore === undefined ? [] : [{ tool, store: module.artifactStore }],
+	);
 }
 
 /**

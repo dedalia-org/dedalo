@@ -243,6 +243,11 @@ export const DOOR_CLASSES: Readonly<Record<string, DoorDeclaration>> = Object.fr
 		reason:
 			'superuser-only (SEC7-059): v6 AES decryption key oracle and Argon2id migration door; throttled and single-flight',
 	},
+	'tool_stores.set_aside': {
+		...AS,
+		reason:
+			'superuser-only: it takes a store another installation claimed (moved inside the store, never deleted); only who runs the host knows that installation is gone',
+	},
 	'build_database_version.build_install_version': {
 		...AS,
 		reason:

@@ -18516,6 +18516,39 @@ dd-modal .find_and_replace .options_container .check input[type="checkbox"]:chec
   font-weight: 600;
 }
 /**
+* tool_stores
+*
+* Included from area_maintenance.less file.
+* One block per tool store: its state, its path and the set-aside action.
+*/
+.wrapper_widget.tool_stores .tool_store {
+  margin-top: 1rem;
+  line-height: 1.5;
+}
+.wrapper_widget.tool_stores .tool_store_name {
+  font-weight: 700;
+  color: var(--fg_default);
+}
+.wrapper_widget.tool_stores .tool_store_path,
+.wrapper_widget.tool_stores .tool_store_kept li {
+  font-family: monospace;
+  overflow-wrap: anywhere;
+  color: var(--fg_muted);
+}
+.wrapper_widget.tool_stores .tool_store_state.state_ok {
+  color: var(--color_success);
+}
+.wrapper_widget.tool_stores .state_danger {
+  color: var(--color_danger);
+}
+.wrapper_widget.tool_stores .tool_store_activity,
+.wrapper_widget.tool_stores .tool_store_in_use,
+.wrapper_widget.tool_stores .tool_store_root_only,
+.wrapper_widget.tool_stores .tool_store_kept_label,
+.wrapper_widget.tool_stores .button_submit {
+  margin-top: 0.75rem;
+}
+/**
 * register_tools
 *
 * Included from area_maintenance.less file.

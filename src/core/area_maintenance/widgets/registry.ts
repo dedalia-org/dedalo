@@ -60,6 +60,7 @@ import { widget as site_builder_status } from './site_builder_status.ts';
 import { widget as sqo_test_environment } from './sqo_test_environment.ts';
 import type { LabelRule, WidgetHandler, WidgetModule, WidgetResponse } from './support.ts';
 import { widget as system_info } from './system_info.ts';
+import { widget as tool_stores } from './tool_stores.ts';
 import { widget as unit_test } from './unit_test.ts';
 import { widget as update_code } from './update_code.ts';
 import { widget as update_data_version } from './update_data_version.ts';
@@ -131,6 +132,7 @@ const CORE_WIDGET_MODULES: readonly WidgetModule[] = [
 	publication_hosts,
 	ai_models,
 	legacy_passwords,
+	tool_stores,
 ];
 
 /** The total surface: every module in the code, gated or not. Ownership classifies THIS. */

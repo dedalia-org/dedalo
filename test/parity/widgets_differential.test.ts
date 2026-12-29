@@ -136,7 +136,10 @@ describe.if(hasPhpCredentials())('maintenance widget catalog differential', () =
 		// TS-ONLY: the PHP engine upgraded a v6 password at the next login instead of
 		// converting from a panel. Asserted natively by
 		// test/unit/legacy_password_migration.test.ts.
+		// tool_stores (WC-2026-12-28-maintenance-tool-stores-widget) is TS-ONLY: the owned
+		// tool stores are TS-era. Asserted natively by test/unit/tool_stores_widget_native.test.ts.
 		const TS_ONLY_WIDGET_IDS = new Set([
+			'tool_stores',
 			'legacy_passwords',
 			'error_reports',
 			'site_builder_status',

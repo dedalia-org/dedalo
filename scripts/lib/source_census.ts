@@ -3020,8 +3020,8 @@ export const PER_FILE_CENSUSES: readonly PerFileCensus[] = [
 	{
 		id: 'knip_unused_export_baseline',
 		// Measured at the Q6.3 freeze, 2026-12-20 (knip 6.57.0, production mode); lowered
-		// P2-23 (3943 -> 3933), Q2.4 (3933 -> 3932), Wave 5 (3932 -> 3927), Step A (3927 -> 3926), Wave 6 (3926 -> 3925), linked tools (3852 -> 3851), indexation branch (3851 -> 3850), media beside the code (3850 -> 3849).
-		totalCeiling: 3849,
+		// P2-23 (3943 -> 3933), Q2.4 (3933 -> 3932), Wave 5 (3932 -> 3927), Step A (3927 -> 3926), Wave 6 (3926 -> 3925), linked tools (3852 -> 3851), indexation branch (3851 -> 3850), tool stores (3850 -> 3840), media beside the code (3840 -> 3839).
+		totalCeiling: 3839,
 		baseline: 'engineering/knip_unused_export_baseline.json',
 		gate: 'test/unit/knip_unused_export_census.test.ts',
 		counts:

@@ -926,6 +926,7 @@ const REQUEST_BOUNDED: Readonly<Record<string, string>> = {
 		'bounded by its own per-table/total budgets (SET LOCAL per batch — gated below)',
 	'dataframe_control.run_fix':
 		'bounded by its own per-table/total budgets (SET LOCAL per batch — gated below)',
+	'tool_stores.set_aside': 'renames directories inside a tool store; no statement',
 	'runtime_info.clear_cache_files': 'clears in-process caches and cache files; no statement',
 	'runtime_info.clear_session_files': 'clears the session store; no data-sized statement',
 	'serve_code.build_version_from_git_master': 'packages the code tree from git; no statement',

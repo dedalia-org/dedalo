@@ -56,6 +56,7 @@ import {
 	toolExportListJobs,
 } from './export_job.ts';
 import { toolExportGetPreview } from './preview.ts';
+import { exportArtifactStoreDoor } from './store_owner.ts';
 import {
 	toolExportComponentsWithParent,
 	toolExportComponentsWithReferences,
@@ -128,4 +129,7 @@ export const tool: ToolServerModule = {
 	// interrupted-job reclaim: once now and hourly, stopped on shutdown. A broken
 	// export root is loud in the log, never a refusal to serve.
 	onBoot: () => startExportArtifactSweeper(),
+	// A store another installation claimed (a renamed database, a copied private
+	// directory) blocks every export: Maintenance shows it and can set it aside.
+	artifactStore: exportArtifactStoreDoor(),
 };

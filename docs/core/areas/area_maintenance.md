@@ -268,6 +268,7 @@ the server still refuses the operation.
 | `runtime_info.clear_cache_files` | reversible_admin | a maintenance admin |
 | `runtime_info.clear_session_files` | reversible_admin | a maintenance admin |
 | `serve_code.build_version_from_git_master` | release_build | the superuser |
+| `tool_stores.set_aside` | reversible_admin | the superuser |
 | `unit_test.create_test_record` | reversible_admin | a maintenance admin |
 | `unit_test.long_process_stream` | reversible_admin | a maintenance admin |
 | `update_code.cancel_image_update_request` | update_run | the superuser (starts or withdraws an update run) |
@@ -319,7 +320,7 @@ Every widget carries a `category`; the client groups and filters by it.
 | `data` | Backups, database version artifacts, the data-version upgrade, hierarchy import/export. |
 | `migration` | The bulk transforms — `move_tld`, `move_locator`, `move_to_portal`, `move_to_table`, `move_lang` — and `legacy_passwords`, the conversion of v6 passwords. |
 | `config` | Configuration and code: `check_config`, `config_areas`, `menu_skip_tipos`, `update_ontology`, `serve_ontology`, `register_tools`, `update_code`, `serve_code`. |
-| `integrity` | `lock_components`, `sequences_status`, `media_control`, `counters_status`, `reconcile_status`, `dataframe_control`. |
+| `integrity` | `lock_components`, `sequences_status`, `media_control`, `counters_status`, `reconcile_status`, `dataframe_control`, `tool_stores`. |
 | `system` | Environment, database info, system info, the runtime panel, the AI models, error reports. |
 | `diffusion` | `publication_api`, `diffusion_server_control`. |
 | `publication` | `site_builder_status`, `publication_hosts` — the site builder and the separate publication servers. |
@@ -353,6 +354,7 @@ read-only panel: it reports state through `getValue` or an eager catalog value.
 | `counters_status` | integrity | `get_value`, `modify_counter`, `repair_all_counters`, `reconcile_media_counters` |
 | `reconcile_status` | integrity | `run_reconcile` — the one door onto the cross-store reconcile registry (`src/core/reconcile`): lists every registered reconcile with its last verdict and runs one, dry unless `apply:true` |
 | `dataframe_control` | integrity | `get_value`, `run_check`, `run_fix` — and NO module `getValue`, so the panel loads nothing (WC-071); `run_check` reports per-table `coverage` and can never claim a completeness it did not earn (WC-072) |
+| `tool_stores` | integrity | `set_aside` (superuser only) — the directories where tools keep their files (the export files of `tool_export`) and which installation each belongs to. When one belongs to another installation, `set_aside` moves its content to a `.set_aside-…` directory inside it and claims it for this installation; it deletes nothing, and refuses a store written to in the last hour ([when to use it](../../install/troubleshooting.md#the-export-storage-directory-is-not-usable)) |
 | `database_info` | system | `analyze_db`, `analyze_statistics`, `optimize_tables`, `consolidate_tables`, `recreate_db_assets`, `backfill_search_stores`, `rebuild_db_indexes`, `rebuild_db_functions`, `rebuild_db_constraints`, `rebuild_user_stats`, `relation_integrity_report` |
 | `environment`, `system_info` | system | *(read-only panels)* — `system_info` also says whether the media folders have the hard links Dédalo requires |
 | `runtime_info` | system | `clear_cache_files`, `clear_session_files` — see below |

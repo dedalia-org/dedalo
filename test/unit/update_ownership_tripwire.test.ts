@@ -105,6 +105,8 @@ const ENGINE_NATIVE: Record<string, string> = {
 		'matrix_counter repair through the TS write path — the bulk form of modify_counter fix (P0-14); raise-only',
 	'legacy_passwords.migrate':
 		"v6 → v7 password conversion on matrix_users through the TS door (core/security/legacy_password_migration.ts, the CLI's own) — a TS-era surface: the PHP engine upgraded on login instead",
+	'tool_stores.set_aside':
+		"moves another installation's files aside inside a tool's own store directory and claims it — a TS-era store, no PHP-install surface",
 	'dataframe_control.get_value': 'read-only dataframe panel',
 	'dataframe_control.run_check': 'read-only dataframe consistency check',
 	'dataframe_control.run_fix': 'dataframe repair through the TS write path',

@@ -912,6 +912,33 @@ probe through the domain:
 curl --fail https://dedalo.example.org/health
 ```
 
+## Exporting
+
+### `The export storage directory is not usable`
+
+**Cause.** The export tool keeps its files in a directory that belongs to one
+installation (`DEDALO_EXPORT_ARTIFACTS_DIR`, by default `export_artifacts` inside
+the private directory). Dédalo refuses to export when that directory cannot be
+used. The most common reason is that it belongs to another installation: the
+directory records the database it was created for, so this happens after the
+database is renamed, after the private directory is copied from another instance,
+or when two instances share the directory.
+
+**Fix.** Open **Maintenance → Tool storage**. The panel says what is wrong. If the
+directory belongs to another installation:
+
+1. Check that no other instance uses it. If one does, give each instance its own
+   [`DEDALO_EXPORT_ARTIFACTS_DIR`](../administration/configuration/config.md) instead.
+2. As the root user, press **Set aside and start a new store**. No restart is needed.
+
+Nothing is deleted. The old files move to a `.set_aside-…` directory inside the
+store, where the tool no longer offers or expires them. They are copies of records:
+delete that directory on the server when nobody needs it. The action is refused
+if the directory was written to in the last hour.
+
+For the other states, the panel names the fix: the owner and permissions of the
+directory, or its place in the configuration.
+
 ## Updating
 
 ### `Error. No supervisor declared; the server would not restart onto the new tree.`

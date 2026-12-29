@@ -634,7 +634,7 @@ const build_list_view = async function(self, widgets) {
 		// the tools/ package tree + its dd1324 registry records (matrix_tools) — a
 		// subsystem of its own, not part of the engine core: register_tools reconciles
 		// the two and touches nothing else.
-		{ id:'tools',	x:71, y:14, tools:['register_tools'] },
+		{ id:'tools',	x:71, y:14, tools:['register_tools','tool_stores'] },
 		// developer surfaces: sandboxes that exercise the engine (API, SQO) or
 		// provision a known-state fixture row. They act ON the engine, they are not
 		// part of it — and unlike every other node, opening one is the whole point,
@@ -702,6 +702,7 @@ const build_list_view = async function(self, widgets) {
 		move_lang                   : get_label.maintenance_desc_move_lang || 'Migrates component data between translatable and non-translatable.',
 		export_hierarchy            : get_label.maintenance_desc_export_hierarchy || 'Exports thesaurus tables to gzipped COPY files.',
 		add_hierarchy               : get_label.maintenance_desc_add_hierarchy || 'Installs additional hierarchy packages.',
+		tool_stores                 : get_label.maintenance_desc_tool_stores || 'The directories where tools keep their files, and which installation each one belongs to.',
 		error_reports               : get_label.maintenance_desc_error_reports || 'Browse and manage stored error reports.'
 	})
 

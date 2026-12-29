@@ -86,6 +86,7 @@ const ELSEWHERE = {
 	'build_database_version.build_install_version':
 		'test_build_database_version (Build follows its preflight)',
 	'legacy_passwords.migrate': 'test_legacy_passwords (can_migrate: false)',
+	'tool_stores.set_aside': 'test_tool_stores (offered only on a store that names another install)',
 	'update_code.restore_code': 'below: the Restore button',
 	'update_code.update_code': 'only from the modal get_code_update_info opens',
 	'update_code.request_image_update': 'only from the modal get_code_update_info opens',

@@ -287,7 +287,7 @@ export const FORMAT_SPECS: Readonly<
 };
 
 const JOB_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
-const USER_DIR_PATTERN = /^-?\d{1,15}$/;
+export const USER_DIR_PATTERN = /^-?\d{1,15}$/;
 const VARIANT_PATTERN = /^[a-z0-9]{1,32}$/;
 /** THE download allowlist: built files only — the spool and the manifest are never served. */
 const DOWNLOADABLE_NAME_PATTERN =
@@ -541,7 +541,7 @@ export function exportStoreInstallFingerprint(database: string = config.db.datab
 /** The marker line that carries the install fingerprint. */
 const MARKER_INSTALL_PREFIX = 'install: ';
 
-function ownerMarkerText(fingerprint: string): string {
+export function ownerMarkerText(fingerprint: string): string {
 	return `Dédalo export artifacts root — the export store owns this directory\n${MARKER_INSTALL_PREFIX}${fingerprint}\n`;
 }
 
@@ -550,7 +550,7 @@ function ownerMarkerText(fingerprint: string): string {
  * marker, null for a marker that names none (planted before the marker
  * carried it).
  */
-async function markerInstall(root: string): Promise<string | null | undefined> {
+export async function markerInstall(root: string): Promise<string | null | undefined> {
 	let text: string;
 	try {
 		text = await readFile(join(root, EXPORT_ARTIFACTS_OWNER_MARKER), 'utf8');
@@ -788,7 +788,7 @@ function nowIso(now: number = Date.now()): string {
 	return new Date(now).toISOString();
 }
 
-async function pathExists(path: string): Promise<boolean> {
+export async function pathExists(path: string): Promise<boolean> {
 	try {
 		await lstat(path);
 		return true;
@@ -848,7 +848,7 @@ async function directoryBytes(dir: string, seen: Set<string> = new Set()): Promi
 }
 
 /** Atomic text write (temp + rename). */
-async function atomicWriteText(finalPath: string, text: string): Promise<void> {
+export async function atomicWriteText(finalPath: string, text: string): Promise<void> {
 	const temp = tempPathFor(finalPath);
 	try {
 		await writeFile(temp, text, { mode: 0o600 });
@@ -2326,6 +2326,15 @@ async function createStoreJob(
 		}
 		throw error;
 	}
+	try {
+		// the quota pass above can be long: the store may have been set aside meanwhile
+		await assertExportArtifactsRootInstall(env.root, 'ArtifactStore.createJob');
+	} catch (error) {
+		await rm(job.dir, { recursive: true, force: true }).catch((cleanup) =>
+			reportDegraded('export_artifacts', 'late_job_cleanup', cleanup),
+		);
+		throw error;
+	}
 	await atomicWriteJson(storeRequestPath(job), storeRequestOf(manifest));
 	await atomicWriteJson(storeManifestPath(job), manifestState(manifest));
 	return { job, manifest };
@@ -2852,6 +2861,8 @@ export function openArtifactStore(options: ArtifactStoreOptions = {}): ArtifactS
 				for (const jobName of (await sweepUserEntries(join(env.root, userName))) ?? []) {
 					if (!isValidArtifactJobId(jobName)) continue;
 					const job = storeJobRef(env, userId, jobName);
+					// a pass can be long: the store may have been claimed by another install meanwhile
+					await assertExportArtifactsRootInstall(env.root, 'ArtifactStore.sweep');
 					try {
 						await sweepOneStoreJob(env, job, now, ttlMs, STALE_TEMP_MS, report);
 					} catch (error) {

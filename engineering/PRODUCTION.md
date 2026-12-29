@@ -3387,6 +3387,12 @@ read, present only when a record read media) and the built files (`export.<ext>`
   instances that set the same directory never serve one archive's exports to
   the other's users, nor sweep each other's jobs. Gate:
   `tool_export_artifact_store_native` E (INSTALL IDENTITY).
+- **A renamed database or a copied private dir** leaves a store that names another
+  install. Maintenance → Tool storage (`tool_stores.set_aside`, superuser only) moves
+  its user directories to `<dir>/.set_aside-<time>-<id>/` and claims the store: no
+  restart, nothing deleted, refused while a job was written in the last hour. It stays
+  inside the root, so the backup exclusion below covers it. No sweep expires it: the
+  operator deletes it. Gate: `tool_stores_widget_native`.
 - On a volume other than the private dir's, point the key at it — one
   directory per instance (`/srv/dedalo_exports/<site>`).
 

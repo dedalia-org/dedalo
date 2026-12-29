@@ -108,6 +108,8 @@ function isTsOnlyEntry(entry: ManifestEntry): boolean {
 		entry.url.startsWith('/dedalo/core/area_maintenance/widgets/ai_models/') ||
 		// WC-2026-11-19-maintenance-legacy-passwords-widget (TS-only v6 password conversion panel)
 		entry.url.startsWith('/dedalo/core/area_maintenance/widgets/legacy_passwords/') ||
+		// WC-2026-12-28-maintenance-tool-stores-widget (TS-only tool stores panel)
+		entry.url.startsWith('/dedalo/core/area_maintenance/widgets/tool_stores/') ||
 		// WC-2026-09-03-maintenance-reconcile-status-widget (audit S-10, TS-only registry)
 		entry.url.startsWith('/dedalo/core/area_maintenance/widgets/reconcile_status/') ||
 		entry.url.startsWith('/dedalo/core/area_maintenance/widgets/serve_ontology/') ||

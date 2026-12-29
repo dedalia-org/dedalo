@@ -465,6 +465,50 @@ export interface ToolServerModule {
 	 * may not rely on `onBoot`. A throw is reported and marks the revocation `failed`.
 	 */
 	onAccountRevoked?: (userId: number) => Promise<number>;
+	/**
+	 * The tool keeps files on disk in a directory ONE installation owns (tool_export's
+	 * export store). Framework-called by the `tool_stores` maintenance widget, never a remote
+	 * action: it shows the store's state and, for the superuser, sets a store claimed by
+	 * another installation aside.
+	 */
+	artifactStore?: ToolArtifactStore;
+}
+
+/**
+ * What a tool's store is, as the maintenance panel shows it. Only `other_install` can be set
+ * aside: every other fault is a directory the store never owned, or a host permission.
+ */
+type ToolStoreState =
+	| 'ready'
+	| 'absent' // not created yet: the first use creates it
+	| 'other_install' // its owner marker names another installation
+	| 'not_owned' // holds content the store did not create, and no owner marker
+	| 'misplaced' // overlaps a tree the web server publishes
+	| 'unusable'; // the engine's user cannot read or write it
+
+/** One store's status. Counts and dates only: never a user, a record or a file name. */
+export interface ToolStoreStatus {
+	state: ToolStoreState;
+	path: string;
+	/** The opaque owner the marker names, when it is another installation's; else null. */
+	owner: string | null;
+	/** The jobs it holds, and the last time one was written (ISO), read only for `other_install`. */
+	entries: number;
+	last_activity: string | null;
+	/** Written to recently, so the other installation may be live: it may not be set aside. */
+	in_use: boolean;
+	/** The directories earlier runs set aside. Nothing deletes them: the operator does. */
+	set_aside: string[];
+}
+
+export interface ToolArtifactStore {
+	inspect(): Promise<ToolStoreStatus>;
+	/**
+	 * Set aside what `owner` (the one the operator was shown) left in the store and claim the
+	 * store for this installation. Deletes nothing. Refuses, changing nothing, unless the
+	 * marker still names `owner`.
+	 */
+	setAside(owner: string): Promise<{ path: string; moved: number }>;
 }
 
 /** One tool-served HTTP GET route (see `ToolServerModule.httpRoutes`). */
@@ -521,4 +565,5 @@ export const LIFECYCLE_KEYS: readonly string[] = [
 	'onBoot',
 	'onAccountRevoked',
 	'httpRoutes',
+	'artifactStore',
 ];

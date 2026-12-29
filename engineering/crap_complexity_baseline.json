@@ -5,8 +5,8 @@
 	"lengthCap": 100,
 	"root": "src + tools/*/server",
 	"summary": {
-		"files": 1578,
-		"functions": 31417,
+		"files": 1580,
+		"functions": 31523,
 		"functionsOverCap": 1226,
 		"filesOverCap": 401,
 		"functionsOverLength": 191,

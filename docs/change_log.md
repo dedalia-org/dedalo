@@ -37,6 +37,20 @@ Merged since the last release; these ship with the next one.
 
     Installed servers do not change place, and their media keeps working after the update. The media rules have a new version, on nginx and Apache: refresh root's copy with the command the update shows. If you wrote your nginx site by hand, refresh the copy before you remove its `root` line. See [Several instances on one host](./install/multi_instance.md) and [the installer reference](./install/installer_reference.md).
 
+#### Added
+
+- **When the export files belong to another installation, for example after renaming the database, the root user can fix it from Maintenance.**
+
+    After renaming the database, or copying the private directory from another instance, every export failed with "The export storage directory is not usable", and the only way out was a command on the server.
+
+    **Maintenance → Tool storage** now shows the directory where exports are kept and what is wrong with it. If it belongs to another installation, the root user can set the old content aside and start a new store, without a restart. Nothing is deleted: the old files stay on the server until you remove them. The action is refused if the directory was being written to in the last hour, because another installation may be using it. See [troubleshooting](./install/troubleshooting.md#the-export-storage-directory-is-not-usable).
+
+    Wire contract: `WC-2026-12-28-maintenance-tool-stores-widget`.
+
+??? note "Wire contract — 1 entry"
+
+    - `WC-2026-12-28-maintenance-tool-stores-widget`
+
 ## 7.0.0-rc.1 — 2026-12-27
 
 1988 commits: `git log --no-merges v7.0.0-beta.10..v7.0.0-rc.1`

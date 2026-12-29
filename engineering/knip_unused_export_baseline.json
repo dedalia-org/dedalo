@@ -861,7 +861,7 @@
 		"tools/tool_bibliography_acquisition/server/lib/extraction/parser-utils.ts": 2,
 		"tools/tool_bibliography_acquisition/server/lib/sources/ojs_oai/acquisition.ts": 3,
 		"tools/tool_bibliography_acquisition/server/lib/sources/types.ts": 1,
-		"tools/tool_export/server/artifact_store.ts": 37,
+		"tools/tool_export/server/artifact_store.ts": 27,
 		"tools/tool_export/server/download.ts": 4,
 		"tools/tool_export/server/export_job.ts": 29,
 		"tools/tool_export/server/preview.ts": 8,
@@ -906,7 +906,7 @@
 	},
 	"summary": {
 		"files": 901,
-		"total": 3849
+		"total": 3839
 	},
 	"fingerprints": {
 		"src/ai/agent/anthropic_provider.ts": [
@@ -5574,10 +5574,7 @@
 		],
 		"tools/tool_bibliography_acquisition/server/lib/sources/types.ts": ["exports:urlHostname"],
 		"tools/tool_export/server/artifact_store.ts": [
-			"exports:DEAD_WRITER_SILENCE_MS",
 			"exports:DEFAULT_INDEX_EVERY",
-			"exports:EXPORT_ARTIFACTS_DIR_MODE",
-			"exports:EXPORT_ARTIFACTS_OWNER_MARKER",
 			"exports:EXPORT_SWEEP_INTERVAL_MS",
 			"exports:MANIFEST_LOCK_STALE_MS",
 			"exports:MANIFEST_OPTIONS_MAX_BYTES",
@@ -5585,16 +5582,11 @@
 			"exports:MAX_FILES_PER_FORMAT",
 			"exports:STORE_BOOT_ID",
 			"exports:artifactFileName",
-			"exports:assertExportArtifactsPlacement",
-			"exports:assertExportArtifactsRoot",
 			"exports:assertExportArtifactsRootInstall",
 			"exports:claimExportArtifactsRoot",
 			"exports:confinedPath",
-			"exports:defaultExportArtifactsRoot",
 			"exports:exportArtifactsGuardArmed",
-			"exports:exportArtifactsPlacementConflict",
 			"exports:exportArtifactsRootIsMarked",
-			"exports:exportStoreInstallFingerprint",
 			"exports:filesPastFormatBound",
 			"exports:isStoreOwnedJobEntry",
 			"exports:manifestLockWaitMs",
@@ -5603,11 +5595,9 @@
 			"exports:quotaRecheckStep",
 			"exports:sameBootWriterGone",
 			"exports:webServedTrees",
-			"exports:withManifestLock",
 			"types:ExportJobInit",
 			"types:ExportJobRequest",
 			"types:FileBuildLease",
-			"types:ManifestLockTiming",
 			"types:OpenedFileSink",
 			"types:SpoolStats",
 			"types:SpoolWriterOptions"
