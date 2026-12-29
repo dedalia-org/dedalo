@@ -614,6 +614,7 @@ function putLockBack(aside: string, lockPath: string): void {
 	try {
 		linkSync(aside, lockPath);
 	} catch (error) {
+		// swallow:probe EEXIST says another build laid its own lock meanwhile, and that one stays
 		if ((error as NodeJS.ErrnoException).code === 'EEXIST') return;
 		renameSync(aside, lockPath);
 	}
@@ -629,7 +630,7 @@ function removeJudgedLock(lockFd: number, lockPath: string): boolean {
 	try {
 		renameSync(lockPath, aside);
 	} catch (error) {
-		// another build is reclaiming it right now: that one goes on, this one is refused
+		// swallow:probe another build is reclaiming it right now: that one goes on, this one is refused
 		if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
 		throw error;
 	}

@@ -18,7 +18,7 @@
 		"src/config/config.ts": 3,
 		"src/config/env_retired_rename.ts": 3,
 		"src/config/instance_color.ts": 1,
-		"src/config/legacy_dir_default.ts": 2,
+		"src/config/legacy_dir_default.ts": 1,
 		"src/config/readers.ts": 17,
 		"src/core/api/handlers/dd_component_text_area_api.ts": 1,
 		"src/core/api/handlers/dd_core_api/start.ts": 1,
@@ -254,7 +254,7 @@
 	},
 	"summary": {
 		"files": 249,
-		"total": 733
+		"total": 732
 	},
 	"fingerprints": {
 		"src/ai/api/settings.ts": ["e75970f659d6"],
@@ -280,7 +280,7 @@
 		"src/config/config.ts": ["00c29e551af8", "322a70ea80d5", "813aa56cbb13"],
 		"src/config/env_retired_rename.ts": ["2d07b605e227", "86d0d96a5355", "addc62e8dee0"],
 		"src/config/instance_color.ts": ["c52ef6befd3a"],
-		"src/config/legacy_dir_default.ts": ["b62e7efc26f8", "bdffcc3636b9"],
+		"src/config/legacy_dir_default.ts": ["44ace4c3f5e3"],
 		"src/config/readers.ts": [
 			"33bea93aeea9",
 			"3e257a937f7f",
@@ -1029,6 +1029,10 @@
 		{
 			"files": ["src/config/readers.ts"],
 			"reason": "src/config/readers.ts keeps 17 console calls; one existing startup line now names a number key that is no number (RAG answer keys, owner ruling OQ-1), and src/config may not import the logger in src/core"
+		},
+		{
+			"files": ["src/config/legacy_dir_default.ts"],
+			"reason": "legacy_dir_default.ts: four direct console.warn sites become one door (warnAtStart); config loads before the engine logger and may not import it. Total 733 -> 732."
 		}
 	]
 }

@@ -617,7 +617,7 @@ describe('what the web server serves from the install folder must be reachable (
 
 	test('SELinux: a parent of the media labelled as a home, or not at all, is refused; a deeper media directory has its parents labelled', async () => {
 		const label = (path: string, type: string) => ({
-			match: `/usr/bin/stat -c %C ${path}`,
+			match: `/usr/bin/stat --format=%C ${path}`,
 			stdout: `system_u:object_r:${type}:s0\n`,
 		});
 		const home = await freshOn(
@@ -642,7 +642,7 @@ describe('what the web server serves from the install folder must be reachable (
 		expect(unlabelled.outcome.message).toContain('give it its label (restorecon /mnt/vol)');
 		const unread = await freshOn(
 			EL,
-			{ ...volume, responses: [{ match: '/usr/bin/stat -c %C /mnt/vol', exit: 1 }] },
+			{ ...volume, responses: [{ match: '/usr/bin/stat --format=%C /mnt/vol', exit: 1 }] },
 			media,
 		);
 		expect(unread.outcome.message).toContain('the SELinux label of /mnt/vol');

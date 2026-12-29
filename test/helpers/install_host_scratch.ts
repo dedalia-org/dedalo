@@ -666,7 +666,7 @@ function selinuxAnswers(variant: HostVariant, identity: ScratchIdentity): Record
 				['/', 'var_t'],
 			] as const
 		).map(([path, type]) => ({
-			match: `/usr/bin/stat -c %C ${path}`,
+			match: `/usr/bin/stat --format=%C ${path}`,
 			stdout: `system_u:object_r:${type}:s0\n`,
 		})),
 		// The started engine: in its own domain once systemd ran the relabelled runtime.
@@ -1431,7 +1431,7 @@ export const READ_ONLY_PROBES: readonly RegExp[] = Object.freeze([
 	/^\/usr\/sbin\/semanage (fcontext|port) -l -C$/,
 	/^\/usr\/sbin\/(apache2|httpd) -t -f \S+$/,
 	/^\/usr\/sbin\/(semodule -l|getenforce)$/,
-	/^\/usr\/bin\/stat -c %C /,
+	/^\/usr\/bin\/stat (?:-c |--format=)%C /,
 	/^\/usr\/bin\/ps -o label= -p \d+$/,
 	/^\/usr\/bin\/pgrep /,
 	/^\/usr\/sbin\/runuser -u \S+ (-g \S+ )?-- (\/usr\/bin\/env HOME=\S+ )?\S+\/bun run \S+install\.ts --status --json$/,

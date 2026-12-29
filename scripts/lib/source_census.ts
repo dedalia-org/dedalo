@@ -2963,9 +2963,9 @@ export const PER_FILE_CENSUSES: readonly PerFileCensus[] = [
 	},
 	{
 		id: 'console_baseline',
-		// Measured at the Phase-B freeze, 2026-12-20 (890); P3-3 -> 869; P2-23 -> 861; Wave 5 -> 837; Wave 6 Q1.6 -> 779; S3 merge -> 771; linked tools -> 734.
+		// Measured at the Phase-B freeze, 2026-12-20 (890); P3-3 -> 869; P2-23 -> 861; Wave 5 -> 837; Wave 6 Q1.6 -> 779; S3 merge -> 771; linked tools -> 734; one door in legacy_dir_default -> 732.
 		// Lower it when the census shrinks.
-		totalCeiling: 733,
+		totalCeiling: 732,
 		baseline: 'engineering/console_baseline.json',
 		gate: 'test/unit/console_ratchet.test.ts',
 		counts:

@@ -430,7 +430,7 @@ async function mediaLabelFacts(
 	const labels: { path: string; type: string | null }[] = [];
 	const parents = (account.mediaAncestors ?? []).filter((fact) => fact.exists);
 	for (const { path } of parents) {
-		const result = await probe(runner, [binaryOf(row, 'stat'), '-c', '%C', path]);
+		const result = await probe(runner, [binaryOf(row, 'stat'), '--format=%C', path]);
 		labels.push({ path, type: result.exitCode === 0 ? contextType(result.stdout) : null });
 	}
 	return labels;

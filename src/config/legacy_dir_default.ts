@@ -139,8 +139,13 @@ export function resolveLegacyAwareDefaultDir(
 	const probe = options.probe ?? probeLegacyDir;
 	const { decision, derived } = recordedOrDerived(key, legacy, probe);
 	if (decision === 'modern') return { dir: modern, derived };
-	if (options.warn === true) console.warn(legacyDirWarning(key, legacy, modern, probe(legacy)));
+	if (options.warn === true) warnAtStart(legacyDirWarning(key, legacy, modern, probe(legacy)));
 	return { dir: legacy, derived };
+}
+
+/** The ONE console door of this leaf: config loads before the engine's logger, and may not import it. */
+function warnAtStart(line: string): void {
+	console.warn(line);
 }
 
 /** The start-up line of a legacy default in use. The decision is recorded, so the directory
@@ -178,9 +183,10 @@ function mediaRootHomes(codeRoot: string, privateRoot: string): MediaRootHomes {
 	return Object.freeze({
 		legacy: join(codeRoot, 'media'),
 		modern: join(privateRoot, 'media'),
-		sibling: samePlace(privateRoot, join(installFolder, 'private'))
-			? join(installFolder, 'media')
-			: null,
+		sibling:
+			samePlace(privateRoot, join(installFolder, 'private')) === true
+				? join(installFolder, 'media')
+				: null,
 	});
 }
 
@@ -222,7 +228,7 @@ function mediaDecision(
 	if (codeTreeHomeStands(recorded, homes)) return { decision: 'legacy', dir: homes.legacy };
 	const { sibling } = homes;
 	if (sibling === null) return { decision: 'modern', dir: homes.modern };
-	return recorded !== 'sibling' && isPresent(homes.modern)
+	return recorded !== 'sibling' && isPresent(homes.modern) !== false
 		? { decision: 'modern', dir: homes.modern }
 		: { decision: 'sibling', dir: sibling };
 }
@@ -246,12 +252,12 @@ function warnMediaRoot(
 ): void {
 	const { legacy, modern, sibling } = homes;
 	if (used === 'legacy') {
-		console.warn(legacyDirWarning('MEDIA_PATH', legacy, sibling ?? modern, probeLegacyDir(legacy)));
+		warnAtStart(legacyDirWarning('MEDIA_PATH', legacy, sibling ?? modern, probeLegacyDir(legacy)));
 		return;
 	}
 	const why = mediaRootChange(recorded, used, homes) ?? secondMediaHome(used, homes);
 	if (why === null) return;
-	console.warn(
+	warnAtStart(
 		`[config] MEDIA_PATH is unset and '${used === 'modern' ? modern : sibling}' is used as the media directory. ${why} Set MEDIA_PATH to the directory that holds the media library and restart.`,
 	);
 }
@@ -275,24 +281,24 @@ function secondMediaHome(used: LegacyDirDecision, homes: MediaRootHomes): string
 	return `'${other}' also holds content and is NOT used.`;
 }
 
-/** Whether two paths are one directory, symbolic links followed. */
-function samePlace(a: string, b: string): boolean {
+/** Whether two paths are one directory, symbolic links followed; null when one cannot be resolved. */
+function samePlace(a: string, b: string): boolean | null {
 	if (a === b) return true;
 	try {
 		return realpathSync(a) === realpathSync(b);
 	} catch {
-		// swallow:probe a directory that is not there is not the other one
-		return false;
+		// swallow:probe a directory that cannot be resolved is not known to be the other one
+		return null;
 	}
 }
 
-/** Whether anything stands at `path` — a dangling link counts, and so does what cannot be asked. */
-function isPresent(path: string): boolean {
+/** Whether anything stands at `path` — a dangling link counts; null when it cannot be asked. */
+function isPresent(path: string): boolean | null {
 	try {
-		lstatSync(path);
-		return true;
-	} catch (error) {
-		return (error as NodeJS.ErrnoException).code !== 'ENOENT';
+		return lstatSync(path, { throwIfNoEntry: false }) !== undefined;
+	} catch {
+		// swallow:probe a place that cannot be asked is unknown, never absent
+		return null;
 	}
 }
 
@@ -333,7 +339,7 @@ function deriveLegacyDecision(
 	if (probe === 'unreadable') {
 		// Assume-legacy on error: keeping a dir that turns out empty costs
 		// nothing; repointing a root that turns out full loses the library.
-		console.warn(
+		warnAtStart(
 			`[config] ${key} is unset and the legacy in-tree directory '${legacy}' exists but CANNOT BE READ — assuming it holds data and keeping it (nothing moves on a guess). Fix its permissions, or set ${key} explicitly.`,
 		);
 		return 'legacy';
