@@ -369,7 +369,7 @@ Note what does **not** need a reload: a new session's cookie value (§5).
 - **The #1 misconfiguration** is a web server that serves another directory than the one the
   engine resolved: publishes succeed but anonymous access stays 404, because the markers are
   written where the web server does not look. An unset `MEDIA_PATH` is not a fault: it derives
-  to `<private dir>/media` (`config.media.rootPath`). Compare that path with the web server's
+  to `media` beside the private dir (`config.media.rootPath`). Compare that path with the web server's
   media root.
 - The **engine media fallback** (Bun serving media itself: session-gated, no per-record ACL,
   bypasses these rules — MEDIA-04) is bound to conditions production cannot meet, so it needs

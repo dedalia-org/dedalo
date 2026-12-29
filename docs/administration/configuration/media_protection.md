@@ -177,7 +177,7 @@ immediately, with no restart. The web server follows when root's copy of the rul
 The absolute filesystem media root. Everything in this subsystem hangs off it: the marker
 store, the generated rule files, the file the web server finally serves.
 
-Unset, it is `media` inside the private directory (`<private dir>/media`), and protection
+Unset, it is `media` beside the private directory (inside it, where an installation already had one), and protection
 works there like in any other place. What must not happen is that Dédalo and the web server
 use two different directories: Dédalo then writes its markers where the web server does not
 look, and every media file answers 404. After changing this key, change the media path of the
@@ -529,7 +529,7 @@ hand-written ones.
 | Editors get 404 on everything after enabling | they logged in before protection was on, so they hold no cookie | log out, log in |
 | Mode changed but nothing happened (nginx or Apache) | the web server still reads root's old copy of the rules; a reload alone changes nothing | refresh the copy: [Changing the media access mode](../../install/production.md#changing-the-media-access-mode) |
 | Mode changed in `.env` but nothing happened (any server) | a runtime override from the widget wins over `.env` | check "mode source" in the widget; select "Use config file value" |
-| Publishes succeed but anonymous access stays 404 | the web server serves another directory than Dédalo's media directory (`MEDIA_PATH`, or `<private dir>/media` when unset), so it never sees the markers | make both the same directory, then check the widget status |
+| Publishes succeed but anonymous access stays 404 | the web server serves another directory than Dédalo's media directory (`MEDIA_PATH`, or `media` beside the private directory when unset), so it never sees the markers | make both the same directory, then check the widget status |
 | `.publication/` deleted, or the media tree restored from a backup | markers gone | **Rebuild media index**; the auth markers are re-laid at the next login |
 | Unpublished media still reachable | a downstream CDN or proxy holds the copy | purge the record's media paths on unpublish |
 | nginx refuses to start: unknown `$dedalo_auth_key` | the `http{}` map include is missing | add it — never comment the includes out. On a publication host provisioned with `provision init`, the `http{}` map is pushed by **Apply media rules** into the host-wide include and must not be placed by hand; the manual path below still applies to work hosts and hand-provisioned publication hosts. There, run **Apply media rules** in the **Publication hosts** panel; `provision check` on the host shows whether the host-wide map include exists |

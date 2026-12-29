@@ -5,7 +5,7 @@
  */
 
 import type { CatalogEntry, CatalogGet } from '../catalog_types.ts';
-import { legacyAwareDefaultDir } from '../legacy_dir_default.ts';
+import { mediaRootDefaultDir } from '../legacy_dir_default.ts';
 import { trimEndChars } from '../linear_text.ts';
 
 /**
@@ -1590,14 +1590,29 @@ MEDIA_DEV_ROUTE_ENABLED=false
 	MEDIA_PATH: {
 		type: 'string',
 		scope: 'operator',
-		default: () => legacyAwareDefaultDir('MEDIA_PATH', ['media'], ['media']),
+		default: () => mediaRootDefaultDir(),
 		defaultDoc:
-			'`<private dir>/media` — auto-derived; a legacy `<install dir>/media` that held files at the first start keeps being used (with a start-up warning) so nothing moves',
+			'`<install folder>/media`, beside the private directory — auto-derived; an existing `<private dir>/media`, or a `media` with files in the code folder, keeps being used, so nothing moves',
 		heading: 'Defining media base path',
 		typeLabel: 'string',
 		doc: `This parameter defines the root media directory in the directory tree.
 
-Unset, it defaults to \`media\` inside the private directory — OUTSIDE the code tree, because a code update replaces the whole install directory and must never carry the media library away with the old code. Installs that already keep their media at the legacy in-tree \`<install dir>/media\` location are not moved: that directory keeps being used, and the server logs a one-line warning naming this key as the fix. The choice between the two places is made ONCE, at the first start with this key unset, and recorded: moving, emptying or filling either directory later does not change it. To move the media, do both steps: move the directory AND set this key to its new location, then restart.
+Unset, it is a directory named \`media\` BESIDE the private directory, never inside it:
+
+\`\`\`text
+<install folder>/
+├── dedalo/     the code
+├── private/    the settings and the server's own files
+└── media/      the media
+\`\`\`
+
+It is outside the code too, because a code update replaces the whole \`dedalo\` directory and must never carry the media library away with it.
+
+An installation that already keeps its media in another place Dédalo used by default is not moved. \`<install folder>/private/media\` (the default until 7.0.0-rc.1) keeps being used while it exists, and so does \`<install folder>/dedalo/media\` when it held files at the first start; for the second, the server logs a one-line warning at start, because a code update moves that directory away. The choice is recorded: filling another directory later does not change it. When \`media\` exists both inside and beside \`private\`, the server logs at start which of the two it uses.
+
+When \`DEDALO_PRIVATE_DIR\` puts the private directory in another place, it may share its parent with another instance's, so the default there is \`media\` inside it. Before you move the private directory, set this key to where the media are.
+
+The media backup reads this key and refuses to run while it is unset: on a server with real media, set it. To move the media, do both steps: move the directory AND set this key to its new location, then restart.
 
 The directory can be set to any path. The server needs read/write access to this directory as its owner. The web server must serve this same directory: if you change this key, change the web server's media path too.
 

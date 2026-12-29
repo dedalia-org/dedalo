@@ -16,8 +16,10 @@ import { ONTOLOGY_DATA_IO_LEGACY } from '../../config/catalog/maintenance.ts';
 import { readEnv } from '../../config/env.ts';
 import {
 	type LegacyDirOptions,
+	type MediaRootHomes,
 	mediaRootIsDerived,
 	resolveLegacyAwareDefaultDir,
+	resolveMediaRootDefault,
 } from '../../config/legacy_dir_default.ts';
 import { recordLegacyDirDecision } from '../resolve/server_state.ts';
 
@@ -38,13 +40,19 @@ function recordLegacyAwareDefaultDir(
 }
 
 /**
- * SERVER BOOT: freeze the derived `MEDIA_PATH` legacy-vs-modern decision in
- * `ts_state.json`. Both `DEDALO_TEST_MEDIA_ROOT` and an explicit `MEDIA_PATH`
- * bypass recording.
+ * SERVER BOOT: freeze the derived `MEDIA_PATH` decision in `ts_state.json`. Both
+ * `DEDALO_TEST_MEDIA_ROOT` and an explicit `MEDIA_PATH` bypass recording.
  */
 export function recordMediaRootDefault(): void {
 	if (!mediaRootIsDerived()) return;
-	recordLegacyAwareDefaultDir('MEDIA_PATH', ['media'], ['media']);
+	recordDerivedMediaRoot();
+}
+
+/** The record itself; `homes` is a gate's scratch directories. */
+function recordDerivedMediaRoot(homes?: MediaRootHomes): string {
+	const { dir, derived } = resolveMediaRootDefault({ homes });
+	if (derived !== null) recordLegacyDirDecision('MEDIA_PATH', derived);
+	return dir;
 }
 
 /**
@@ -63,4 +71,4 @@ export function recordOntologyDataIoDefault(
 	recordLegacyAwareDefaultDir(key, legacyRel, privateRel, { ...options, warn: true });
 }
 
-export const __test = { recordLegacyAwareDefaultDir };
+export const __test = { recordDerivedMediaRoot, recordLegacyAwareDefaultDir };

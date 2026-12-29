@@ -6,13 +6,13 @@
 	"root": "src + tools/*/server",
 	"summary": {
 		"files": 1580,
-		"functions": 31523,
+		"functions": 31534,
 		"functionsOverCap": 1226,
 		"filesOverCap": 401,
 		"functionsOverLength": 191,
 		"filesOverLength": 105,
 		"complexityExcess": 6769,
-		"lengthExcess": 12586
+		"lengthExcess": 12584
 	},
 	"ledger": [
 		{
@@ -743,6 +743,14 @@
 			"functionsOverLength": 191,
 			"complexityExcess": 6769,
 			"lengthExcess": 12586
+		},
+		{
+			"generated": "2026-12-29",
+			"functionsOverCap": 1226,
+			"filesOverCap": 401,
+			"functionsOverLength": 191,
+			"complexityExcess": 6769,
+			"lengthExcess": 12584
 		}
 	],
 	"files": {
@@ -1153,7 +1161,7 @@
 		"src/ai/identify/cluster.ts": 187,
 		"src/ai/identify/vision.ts": 414,
 		"src/ai/rag/indexer.ts": 165,
-		"src/config/config.ts": 176,
+		"src/config/config.ts": 174,
 		"src/config/php_defines.ts": 134,
 		"src/config/render.ts": 105,
 		"src/core/api/handlers/dd_component_text_area_api.ts": 118,
@@ -1356,8 +1364,7 @@
 			"70": 2,
 			"71": 2,
 			"73": 3,
-			"74": 1,
-			"76": 1,
+			"74": 2,
 			"79": 2,
 			"81": 1,
 			"86": 1,

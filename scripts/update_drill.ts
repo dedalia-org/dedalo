@@ -1461,7 +1461,7 @@ async function main(): Promise<void> {
 	// The ONE media tree both instances serve from — created and marked, so the
 	// engine's media-root refusal is armed and the LIVE media root is never
 	// resolved (the census's media entry would otherwise fall through to the
-	// master's <live private>/media default).
+	// master's live derived default).
 	const { ensureTestMediaRoot, markProcessesDir } = await import(
 		'../test/helpers/test_media_root.ts'
 	);

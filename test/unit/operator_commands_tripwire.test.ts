@@ -2278,8 +2278,8 @@ describe('the nightly backup unit reads keys that exist and reports the failures
 		const root = mkdtempSync(join(tmpdir(), 'dedalo-opcmd-tree-refuse-'));
 		try {
 			mkdirSync(root, { recursive: true });
-			// MEDIA_PATH unset and no alias: the engine's own default is one of two
-			// paths (src/config/legacy_dir_default.ts legacyAwareDefaultDir), and guessing the
+			// MEDIA_PATH unset and no alias: the engine's own default is one of three
+			// paths (src/config/legacy_dir_default.ts resolveMediaRootDefault), and guessing the
 			// wrong one backs up an empty directory while reporting success.
 			const env = { ...process.env };
 			env.MEDIA_PATH = '';

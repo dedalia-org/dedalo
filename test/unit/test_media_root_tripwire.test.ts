@@ -233,16 +233,14 @@ const MEDIA_KEY_OWNERS: Record<string, string> = {
 		'THE resolver (buildMediaConfig): the test seam outranks MEDIA_PATH, and every write door then guards config.media.rootPath (RULE 1).',
 	'src/core/install/runtime_paths.ts':
 		'The runtime-path census (media_root): mirrors buildMediaConfig, seam FIRST, as a pure string the boot check and the updater compare; it writes nothing.',
-	'src/config/catalog/media.ts':
-		'DEFINES the key: its catalog default is the legacy-aware directory (legacyAwareDefaultDir names the key for its warning only).',
 	'src/core/install/install_plan.ts':
 		'WRITES the key name + the operator-chosen value into the .env the installer composes; it resolves no root and touches no media file.',
 	'src/core/install/writable_roots.ts':
 		'NAMES the key in PLANNED_KEYS so a boot refusal can tell the operator which .env key to move; the path it judges comes from the census.',
 	'src/config/legacy_dir_default.ts':
-		'Asks only WHETHER the key is set (mediaRootIsDerived, the test seam first), for the boot recorder below; it resolves no root and writes nothing.',
+		'Asks only WHETHER the key is set (mediaRootIsDerived, the test seam first), and derives the default of an UNSET key (mediaRootDefaultDir), which the resolver above guards; it writes nothing.',
 	'src/core/install/legacy_dir_sticky.ts':
-		'BOOT RECORDER (Q2.8, moved from src/config/): checks DEDALO_TEST_MEDIA_ROOT first, records legacy-vs-modern MEDIA_PATH default decision in ts_state.json; resolves no root and touches no media file.',
+		'BOOT RECORDER (Q2.8, moved from src/config/): checks DEDALO_TEST_MEDIA_ROOT first, records the MEDIA_PATH default decision in ts_state.json; resolves no root and touches no media file.',
 	'src/core/install/host/systemd/render.ts':
 		'PASSES the key NAME as --source-key to the backup unit (dedalo-tree-backup.sh reads it from the .env and only READS the tree it archives).',
 };

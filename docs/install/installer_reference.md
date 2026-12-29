@@ -296,8 +296,9 @@ installer's own affordances.
    replaces it in one rename (the `.env` is never missing in between).
 10. **`check_directories`** — creates and write-probes the private directory, the
    session store, the backups directory, and the media root: `--media-path` when
-   given, otherwise the default `<private dir>/media` (a legacy in-tree
-   `<repo>/media` that already holds files is kept instead). It then provisions
+   given, otherwise the default: `media` beside the private directory (a
+   `<private dir>/media` that already exists, or a `<repo>/media` that already
+   holds files, is kept instead). It then provisions
    the media tree under that root. Writability is proven by writing and deleting a probe file, not by
    reading permission bits — a network mount can lie about the bits. The media
    root is also asked for a hard link, which Dédalo requires: when its file system

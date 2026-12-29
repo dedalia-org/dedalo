@@ -9,8 +9,8 @@
  * writer of `ts_state.json`).
  */
 
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { privateDir, projectRoot, readEnv } from './env.ts';
 
 /**
@@ -51,7 +51,12 @@ export function legacyDirStateFilePath(): string {
 	return join(privateDir, 'ts_state.json');
 }
 
-export type LegacyDirDecision = 'legacy' | 'modern';
+/**
+ * Which home a key resolved to: 'legacy' = in the code tree, 'modern' = inside the private
+ * dir, 'sibling' = beside the private dir (MEDIA_PATH only, see resolveMediaRootDefault). The
+ * words are stored in ts_state.json: never rename one.
+ */
+export type LegacyDirDecision = 'legacy' | 'modern' | 'sibling';
 
 /** The recorded (sticky) legacy-vs-modern decisions, keyed by config key. */
 function readStickyDecisions(): Record<string, LegacyDirDecision> {
@@ -85,8 +90,7 @@ function readStickyDecisions(): Record<string, LegacyDirDecision> {
  *
  * It lives in this config-layer LEAF (plan Q3.10, 2026-12-20; Q2.8, 2026-12-22):
  * its callers are the catalog's default thunks (catalog/tools.ts,
- * catalog/maintenance.ts, catalog/media.ts), config.ts's MEDIA_PATH default,
- * the runtime-path census (core/install/runtime_paths.ts), and the boot
+ * catalog/maintenance.ts) and the boot
  * recorder (core/install/legacy_dir_sticky.ts). It imports only `env.ts` and
  * node read helpers, so every caller reaches it without a cycle and
  * `src/config/` holds zero fs writes and zero edges to `src/core/`.
@@ -153,6 +157,145 @@ function legacyDirWarning(
 	return `[config] ${key} is unset and the LEGACY in-tree default '${legacy}' holds data — keeping it so nothing moves, but a code update renames the whole tree away. Set ${key} (e.g. to '${modern}') and move the directory to end this warning.`;
 }
 
+/** The homes a derived media root can have. */
+export interface MediaRootHomes {
+	/** `<projectRoot>/media` — the PHP-era place; a code update renames it away. */
+	readonly legacy: string;
+	/** `<privateDir>/media` — the default from 2026-08-23 to 2026-12-29. */
+	readonly modern: string;
+	/** `media` beside the private dir — THE default (owner ruling 2026-12-29); null = none. */
+	readonly sibling: string | null;
+}
+
+/**
+ * The homes of an installation. A RELOCATED private dir (DEDALO_PRIVATE_DIR) has no
+ * sibling home: two instances may keep `private_a` and `private_b` under one parent, and
+ * one shared `media` there would let the same record id overwrite the other's file. It
+ * keeps the home inside its own private dir (a container's `/private` volume too).
+ */
+function mediaRootHomes(codeRoot: string, privateRoot: string): MediaRootHomes {
+	const installFolder = dirname(codeRoot);
+	return Object.freeze({
+		legacy: join(codeRoot, 'media'),
+		modern: join(privateRoot, 'media'),
+		sibling: samePlace(privateRoot, join(installFolder, 'private'))
+			? join(installFolder, 'media')
+			: null,
+	});
+}
+
+/**
+ * THE MEDIA_PATH DEFAULT: `media` BESIDE the private dir, never inside it (owner ruling
+ * 2026-12-29) — outside the code tree too, so a code update cannot carry it away.
+ *
+ * The change must not move anyone's library, so an earlier home in use is kept:
+ *  - a recorded 'legacy' or 'sibling' stands;
+ *  - otherwise `<private>/media` stands while ANYTHING is there, an empty directory or a
+ *    dangling link included (what an unmounted volume leaves);
+ *  - with nothing recorded, content in the code tree comes first, as it always did.
+ *
+ * PURE: `derived` is what the boot recorder stores. A recorded 'modern' whose directory is
+ * gone is re-recorded only once the new home holds content: until then the old one may
+ * still come back, and stands again when it does.
+ */
+export function resolveMediaRootDefault(options: { warn?: boolean; homes?: MediaRootHomes } = {}): {
+	dir: string;
+	derived: LegacyDirDecision | null;
+} {
+	const homes = options.homes ?? mediaRootHomes(projectRoot, privateDir);
+	const recorded = readStickyDecisions().MEDIA_PATH;
+	const { decision, dir } = mediaDecision(recorded, homes);
+	if (options.warn === true) warnMediaRoot(recorded, decision, homes);
+	const undecided = recorded === 'modern' && probeLegacyDir(dir) === 'empty';
+	return { dir, derived: decision === recorded || undecided ? null : decision };
+}
+
+/** The directory alone (config.ts, the catalog default, the runtime-path census). */
+export function mediaRootDefaultDir(options: { warn?: boolean } = {}): string {
+	return resolveMediaRootDefault(options).dir;
+}
+
+function mediaDecision(
+	recorded: LegacyDirDecision | undefined,
+	homes: MediaRootHomes,
+): { decision: LegacyDirDecision; dir: string } {
+	if (codeTreeHomeStands(recorded, homes)) return { decision: 'legacy', dir: homes.legacy };
+	const { sibling } = homes;
+	if (sibling === null) return { decision: 'modern', dir: homes.modern };
+	return recorded !== 'sibling' && isPresent(homes.modern)
+		? { decision: 'modern', dir: homes.modern }
+		: { decision: 'sibling', dir: sibling };
+}
+
+/** The code tree's home: as recorded; with nothing recorded, when it holds content. */
+function codeTreeHomeStands(
+	recorded: LegacyDirDecision | undefined,
+	{ legacy }: MediaRootHomes,
+): boolean {
+	if (recorded === 'modern' || recorded === 'sibling') return false;
+	return (
+		recorded === 'legacy' || deriveLegacyDecision('MEDIA_PATH', legacy, probeLegacyDir) === 'legacy'
+	);
+}
+
+/** The start-up line of a derived media root, when an administrator has something to check. */
+function warnMediaRoot(
+	recorded: LegacyDirDecision | undefined,
+	used: LegacyDirDecision,
+	homes: MediaRootHomes,
+): void {
+	const { legacy, modern, sibling } = homes;
+	if (used === 'legacy') {
+		console.warn(legacyDirWarning('MEDIA_PATH', legacy, sibling ?? modern, probeLegacyDir(legacy)));
+		return;
+	}
+	const why = mediaRootChange(recorded, used, homes) ?? secondMediaHome(used, homes);
+	if (why === null) return;
+	console.warn(
+		`[config] MEDIA_PATH is unset and '${used === 'modern' ? modern : sibling}' is used as the media directory. ${why} Set MEDIA_PATH to the directory that holds the media library and restart.`,
+	);
+}
+
+/** The recorded home is not the one used now: say where the library was. */
+function mediaRootChange(
+	recorded: LegacyDirDecision | undefined,
+	used: LegacyDirDecision,
+	{ modern }: MediaRootHomes,
+): string | null {
+	if (recorded === undefined || recorded === used) return null;
+	return recorded === 'modern'
+		? `Until now it was '${modern}', and nothing is there any more.`
+		: 'Until now it was the one beside the private directory, which has been moved since (DEDALO_PRIVATE_DIR).';
+}
+
+/** The home NOT used holds content too: the library may be there, and nothing else would say so. */
+function secondMediaHome(used: LegacyDirDecision, homes: MediaRootHomes): string | null {
+	const other = used === 'modern' ? homes.sibling : homes.modern;
+	if (other === null || probeLegacyDir(other) === 'empty') return null;
+	return `'${other}' also holds content and is NOT used.`;
+}
+
+/** Whether two paths are one directory, symbolic links followed. */
+function samePlace(a: string, b: string): boolean {
+	if (a === b) return true;
+	try {
+		return realpathSync(a) === realpathSync(b);
+	} catch {
+		// swallow:probe a directory that is not there is not the other one
+		return false;
+	}
+}
+
+/** Whether anything stands at `path` — a dangling link counts, and so does what cannot be asked. */
+function isPresent(path: string): boolean {
+	try {
+		lstatSync(path);
+		return true;
+	} catch (error) {
+		return (error as NodeJS.ErrnoException).code !== 'ENOENT';
+	}
+}
+
 /**
  * Whether the media root is the DERIVED default: neither the test seam nor MEDIA_PATH is
  * set (config.ts decides the root by the same two keys). The boot recorder's question —
@@ -197,3 +340,6 @@ function deriveLegacyDecision(
 	}
 	return probe === 'content' ? 'legacy' : 'modern';
 }
+
+/** Reached by the gates only. */
+export const __test = { mediaRootHomes };

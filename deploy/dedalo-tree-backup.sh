@@ -98,8 +98,9 @@
 # --source-key names an env key to read the source from (with the same TS-native →
 # PHP-alias fallback the engine uses), so the unit reads as the mapping it is and
 # the path is not duplicated into the unit file. An unresolvable source is a loud
-# refusal, never a guess: for MEDIA_PATH there are two plausible defaults
-# (<projectRoot>/media and <privateDir>/media, src/config/catalog/media.ts) and
+# refusal, never a guess: for MEDIA_PATH there are three plausible defaults
+# (media beside the private dir, inside it, or in the code tree —
+# src/config/legacy_dir_default.ts) and
 # guessing the wrong one backs up an empty directory while reporting success.
 #
 # Exit 0 only when a complete new generation exists under its final name.

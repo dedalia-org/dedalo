@@ -38,7 +38,7 @@ import { settleRetiredEnvKeys } from './env_retired_rename.ts';
 import { UNCONFIGURED } from './install_state.ts';
 import { resolveInstanceColor } from './instance_color.ts';
 import { isDiffusionLangCode } from './lang_code.ts';
-import { legacyAwareDefaultDir } from './legacy_dir_default.ts';
+import { mediaRootDefaultDir } from './legacy_dir_default.ts';
 import { trimEndChars } from './linear_text.ts';
 import {
 	assertBooleanConfigValues,
@@ -401,11 +401,9 @@ export interface MediaUploadConfig {
 export interface MediaConfig {
 	/**
 	 * Absolute filesystem media root (PHP DEDALO_MEDIA_PATH; env MEDIA_PATH).
-	 * DERIVED — `<privateDir>/media` since 2026-08-23 (runtime-path census: an
-	 * in-tree default is carried away by a code-update tree swap), with a
-	 * keep-the-legacy fallback: an unset MEDIA_PATH plus a `<projectRoot>/media`
-	 * that holds files keeps the legacy root, warned once. PHP derived
-	 * DEDALO_ROOT_PATH + '/media'; sample.env documents both behaviours.
+	 * DERIVED when unset — `media` beside the private dir, keeping an earlier home
+	 * in use (config/legacy_dir_default.ts resolveMediaRootDefault). PHP derived
+	 * DEDALO_ROOT_PATH + '/media'; sample.env documents the behaviour.
 	 * Null is therefore unreachable from env; the type keeps it only so a test can
 	 * construct an unconfigured catalog and prove requireMediaRoot still throws.
 	 */
@@ -920,19 +918,17 @@ function buildMediaConfig(): MediaConfig {
 	// the guard did not see.
 	const testRootRaw = readEnv('DEDALO_TEST_MEDIA_ROOT');
 	const testRoot = testRootRaw !== undefined && testRootRaw !== '' ? testRootRaw : null;
-	// Unset MEDIA_PATH: the legacy-aware default (config/legacy_dir_default.ts). Since the
-	// runtime-path census (2026-08-23) the derived default is <privateDir>/media
-	// — a code update renames the whole projectRoot away, so an in-tree default
-	// silently moved the media library into the backup dir. A legacy
-	// <projectRoot>/media that holds files keeps being used (nothing moves)
-	// with a one-line warning naming MEDIA_PATH as the fix; only this call
-	// warns, so the warning prints once per process (config builds once).
+	// Unset MEDIA_PATH: `media` BESIDE the private dir (config/legacy_dir_default.ts
+	// resolveMediaRootDefault). An earlier home in use — in the code tree, or inside the
+	// private dir — keeps being used (nothing moves); the in-tree one warns, because a
+	// code update renames the whole projectRoot away. Only this call warns, so the
+	// warning prints once per process (config builds once).
 	const mediaRoot =
 		testRoot !== null
 			? testRoot
 			: mediaPath !== undefined && mediaPath !== ''
 				? mediaPath
-				: legacyAwareDefaultDir('MEDIA_PATH', ['media'], ['media'], { warn: true });
+				: mediaRootDefaultDir({ warn: true });
 	// The `bin(key, name)` helper is gone: each binary key now declares its own computed
 	// default (`<DEDALO_BINARY_BASE>/<name>`) in src/config/catalog/media.ts, so the census
 	// can print it and readString resolves it.

@@ -167,7 +167,7 @@ bun run scripts/install.ts \
 
 Add `--write-answers ~/dedalo-dev.answers.json` once and the next fresh install is `bun run scripts/install.ts --answers ~/dedalo-dev.answers.json` (the file holds no secret). `--plan` shows the keys and steps a command would produce without touching anything.
 
-No `--media-path`: the media root defaults to `../private/media` (see step 6). To keep it elsewhere, add `--media-path "$HOME/dev/dedalo/media"`; the installer creates that directory and writes it to `.env` as `MEDIA_PATH`. Setting `MEDIA_PATH=…` in front of the command does not work: the installer would probe that directory, but `.env` would not get it.
+No `--media-path`: the media root defaults to `../media`, beside `private` (see step 6). To keep it elsewhere, add `--media-path "$HOME/dev/dedalo/media"`; the installer creates that directory and writes it to `.env` as `MEDIA_PATH`. Setting `MEDIA_PATH=…` in front of the command does not work: the installer would probe that directory, but `.env` would not get it.
 
 `--db-socket` connects over the local unix socket, as the role from step 4 does, so no password is needed. The socket directory depends on how PostgreSQL was installed:
 
@@ -228,7 +228,7 @@ The installer writes a *Development only* section into `../private/.env`. With t
 A re-run of the installer keeps the port, address, certificate pair and modes your `.env` already has, unless you answer them again.
 
 !!! tip "Media works with no configuration"
-    Unset, `MEDIA_PATH` **derives** to `../private/media` (`config.media.rootPath`) — outside the code tree, so a code update never carries it away — and the engine serves media itself on the dev listener — session-gated — because there is no web server in front of it here. Set `MEDIA_PATH` only to put the media tree somewhere else. In production media is served by the web server from generated rule files, and the engine's fallback is structurally unreachable (the socket never serves media): see [media protection](../administration/configuration/media_protection.md).
+    Unset, `MEDIA_PATH` **derives** to `../media`, beside `private` (`config.media.rootPath`) — outside the code tree, so a code update never carries it away — and the engine serves media itself on the dev listener — session-gated — because there is no web server in front of it here. Set `MEDIA_PATH` only to put the media tree somewhere else. In production media is served by the web server from generated rule files, and the engine's fallback is structurally unreachable (the socket never serves media): see [media protection](../administration/configuration/media_protection.md).
 
 !!! danger "Edited the `.env` by hand? Keep `SESSION_COOKIE_SECURE` matched to the listener"
     A `Secure` cookie is dropped by the browser over plain `http://`. The login request succeeds, the server sets the cookie, the browser throws it away, and the next request arrives with no session — so you land back on the login form with no error message worth reading. The installer writes the right value; if you switch the listener between HTTPS and plain HTTP by hand, switch this key with it.
