@@ -14,12 +14,15 @@
  *   <install_dir>/backups/            the code updater's backup root (backups/code —
  *                                     `<tree>/../backups`) and the backup units'
  *                                     default target — 0750
- *   /srv/dedalo/<i>/                  the web root (0750; THE ROOT RULE)
- *   /srv/dedalo/<i>/dedalo/media/     MEDIA_PATH (0750 — L56)
+ *   <install_dir>/media/              MEDIA_PATH's default (0750 — L56; owner decision
+ *                                     2026-12-29), mapped at /dedalo/media by an alias:
+ *                                     any path, no web root around it
  *   /srv/dedalo/<i>/client/           DEDALO_CLIENT_PUBLISH_DIR: the engine publishes
  *                                     the client of the code it runs here at boot, so
  *                                     the web server never reads the code tree (critique
- *                                     B13 — an updated tree keeps no SELinux label)
+ *                                     B13 — an updated tree keeps no SELinux label).
+ *                                     client_source `code`: not made — the site serves
+ *                                     <install_dir>/dedalo/client/dedalo instead
  *   /run/dedalo-<i>/dedalo_ts.sock    the socket (systemd RuntimeDirectory)
  *   /opt/dedalo/bun/<pin>/bun         the runtime, ROOT-OWNED (Q4/F2: a root-run unit
  *                                     never executes a file the instance user can replace)
@@ -56,9 +59,11 @@ export interface InstancePaths {
 	readonly backupDir: string;
 	readonly srv: string;
 	readonly media: string;
-	readonly webRoot: string;
 	readonly mediaDir: string;
-	readonly clientPublish: string;
+	/** Where the engine publishes its client; null = it publishes none (client_source `code`). */
+	readonly clientPublish: string | null;
+	/** The directory the site maps at `/dedalo`: the published copy, or the code's own client. */
+	readonly clientRoot: string;
 	readonly socket: string;
 	readonly socketDir: string;
 	readonly bunDir: string;
@@ -83,13 +88,15 @@ export const INSTALL_STATE_ROOT = '/var/lib/dedalo-install';
 export const STACK_RUN_DIR = '.dedalo-install';
 
 /**
- * The site's `root` and the media dir name (THE ROOT RULE: `root` +
- * `/dedalo/<dir>` == MEDIA_PATH; the plan refuses any other MEDIA_PATH on
- * production — install_validation.ts mediaRootErrors).
+ * The media directory's name IN THE URL (`/dedalo/<dir>/`): DEDALO_MEDIA_DIR's default,
+ * which the installer never changes. The site maps it to MEDIA_PATH with an alias
+ * (web/nginx.ts, web/apache.ts), so the directory's parent is free.
  */
-export function webRootOf(media: string): { webRoot: string; mediaDir: string } {
-	const mediaDir = media.slice(media.lastIndexOf('/') + 1);
-	return { webRoot: dirname(dirname(media)), mediaDir };
+const MEDIA_URL_DIR = 'media';
+
+/** Is anything of the instance under `/srv/dedalo/<i>` (the published client, or a media path there)? */
+export function usesSrv(paths: Pick<InstancePaths, 'srv' | 'clientPublish' | 'media'>): boolean {
+	return paths.clientPublish !== null || paths.media.startsWith(`${paths.srv}/`);
 }
 
 /** What the service group resolution reads of the host (account_facts.ts AccountFacts). */
@@ -118,22 +125,24 @@ export function instancePaths(
 ): InstancePaths {
 	const i = answers.instance;
 	const dir = answers.install_dir;
-	const { webRoot, mediaDir } = webRootOf(answers.media_path);
+	const tree = `${dir}/dedalo`;
+	// A plan frozen before the option has no client_source: published, as it was.
+	const clientPublish = answers.client_source === 'code' ? null : `/srv/dedalo/${i}/client`;
 	return {
 		instance: i,
 		user: answers.service_user,
 		group,
 		instanceDir: dir,
-		tree: `${dir}/dedalo`,
+		tree,
 		privateDir: `${dir}/private`,
 		instanceBackups: `${dir}/backups`,
 		codeBackupRoot: `${dir}/backups/code`,
 		backupDir: answers.backup_dir,
 		srv: `/srv/dedalo/${i}`,
 		media: answers.media_path,
-		webRoot,
-		mediaDir,
-		clientPublish: `/srv/dedalo/${i}/client`,
+		mediaDir: MEDIA_URL_DIR,
+		clientPublish,
+		clientRoot: clientPublish === null ? `${tree}/client/dedalo` : `${clientPublish}/dedalo`,
 		socket: answers.unix_socket,
 		socketDir: dirname(answers.unix_socket),
 		bunDir: `/opt/dedalo/bun/${bunPin}`,

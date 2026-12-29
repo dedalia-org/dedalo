@@ -95,6 +95,11 @@ export interface AccountFacts {
 	ancestors: PathFact[];
 	/** The backup dir's ancestors (it may lie outside the install folder), its parent first. */
 	backupAncestors: PathFact[];
+	/**
+	 * MEDIA_PATH's ancestors, its parent first: the web server passes through every one.
+	 * Optional: a state frozen before the media could lie anywhere has none.
+	 */
+	mediaAncestors?: PathFact[];
 }
 
 /** The defaults useradd/groupadd use when /etc/login.defs says nothing. */
@@ -339,6 +344,7 @@ export async function gatherAccountFacts(
 		loginDefs: parseLoginDefs(fs.readText('/etc/login.defs') ?? ''),
 		...folderFacts(fs, answers.install_dir),
 		backupAncestors: folderFacts(fs, answers.backup_dir).ancestors,
+		mediaAncestors: folderFacts(fs, answers.media_path).ancestors,
 	};
 }
 
@@ -356,5 +362,6 @@ export function pendingAccountFacts(): AccountFacts {
 		folder: { ...pathFact('', null), entries: [] },
 		ancestors: [],
 		backupAncestors: [],
+		mediaAncestors: [],
 	};
 }

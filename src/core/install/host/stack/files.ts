@@ -17,7 +17,7 @@
  *    compose call, so the updater drives the SAME stack;
  *  - the full stack's nginx site (docker): host/web/nginx.ts's renderer — the
  *    same routes, headers and media gate as a production site — for the
- *    container's paths (root /srv, MEDIA_PATH /srv/dedalo/media, the client
+ *    container's paths (MEDIA_PATH /srv/dedalo/media, the client
  *    volume, the socket volume), with the media gate's http-scope map include
  *    — both includes name the ENGINE'S OWN rule files in the media volume
  *    (layout.ts CONTAINER_MEDIA_RULES, campaign 3 C3-2), included in every mode
@@ -242,9 +242,9 @@ export function renderDockerSite(
 			instance: 'docker',
 			socket: CONTAINER.socket,
 			media: CONTAINER.media,
-			webRoot: CONTAINER.webRoot,
 			mediaDir: CONTAINER.mediaDir,
 			clientPublish: CONTAINER.client,
+			clientRoot: `${CONTAINER.client}/dedalo`,
 			acmeDir: CONTAINER.acmeWebroot,
 		},
 		answers: { ...answers, http_port: '80', https_port: '443' },

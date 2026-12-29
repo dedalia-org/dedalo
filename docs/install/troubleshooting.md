@@ -1179,12 +1179,12 @@ markers it never matches, so Rule A is the only door for unpublished media.
 
 ### Every media file `404`s, for everybody, and nginx looks fine
 
-**Cause.** The **root rule**. The generated nginx locations carry no `root` and
-no `alias`; they inherit the server's `root`, which must resolve
-`/dedalo/<media dir>/…` onto `MEDIA_PATH`.
+**Cause.** Root's copy of the media rules names another directory: its
+`alias` line must be the instance's `MEDIA_PATH`. A copy rendered by an older
+release has no `alias` line and depends on the site's `root`.
 
-**Fix.** See [The web server site › The root rule](reverse_proxy.md#the-root-rule).
-With the canonical layout it is `root /srv;`.
+**Fix.** Render the copy again with `--source` set to `MEDIA_PATH`. See
+[The web server site › Where the media URL leads](reverse_proxy.md#where-the-media-url-leads).
 
 ### Media is served to *everyone* (Apache)
 

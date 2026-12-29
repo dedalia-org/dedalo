@@ -569,7 +569,8 @@ function productionHostErrors(a: InstallAnswers, problems: Problems): void {
 		problems.push(problem('db_mode', 'db_mode must be create|existing'));
 	}
 	backupDirErrors(a, problems);
-	mediaRootErrors(a, problems);
+	mediaPlaceErrors(a, problems);
+	clientSourceErrors(a, problems);
 	installDirErrors(a, problems);
 	serviceNameErrors(a, problems);
 	peerRoleErrors(a, problems);
@@ -591,6 +592,9 @@ export const SERVICE_NAME_PATTERN = /^[a-z_][a-z0-9_.-]*\$?$/;
 
 /** The longest Linux user/group name (useradd's default). */
 export const SERVICE_NAME_MAX = 32;
+
+/** Where a production site serves the client from (layout.ts clientRoot). */
+export const CLIENT_SOURCES: readonly string[] = Object.freeze(['published', 'code']);
 
 /** Locations (and everything under them) no install folder may be. */
 const SYSTEM_TREES: readonly string[] = Object.freeze([
@@ -723,7 +727,6 @@ function reservedPlaces(a: InstallAnswers): string[] {
 		'/var/backups/dedalo-site-builder',
 		'/srv/dedalo',
 	];
-	if (isAbsolute(a.media_path)) places.push(dirname(dirname(a.media_path)));
 	if (isAbsolute(a.unix_socket)) places.push(dirname(a.unix_socket));
 	return places;
 }
@@ -736,7 +739,14 @@ function reservedOverlapErrors(
 ): void {
 	const value = a[key];
 	if (!isAbsolute(value)) return;
-	const place = reservedPlaces(a).find((item) => pathsOverlap(value, item));
+	// The media directory is served: no folder in it, and no backup folder around it. The
+	// install folder may HOLD it (its default place) — mediaPlaceErrors says where.
+	const inMedia =
+		isAbsolute(a.media_path) &&
+		(key === 'install_dir' ? sameOrInside(value, a.media_path) : pathsOverlap(value, a.media_path));
+	const place = inMedia
+		? a.media_path
+		: reservedPlaces(a).find((item) => pathsOverlap(value, item));
 	if (place === undefined) return;
 	problems.push(
 		problem(
@@ -783,24 +793,64 @@ function peerRoleErrors(a: InstallAnswers, problems: Problems): void {
 	);
 }
 
+/** The folders of the install folder the media directory may not be in (nor hold): never served. */
+const UNSERVED_ENTRIES = ['dedalo', 'private', 'backups'] as const;
+
+/** The place a production media directory may not overlap, or null. */
+function mediaPlace(a: InstallAnswers): string | null {
+	const media = a.media_path;
+	const own = `/srv/dedalo/${a.instance}`;
+	const taken = [
+		...UNSERVED_ENTRIES.map((entry) => `${a.install_dir}/${entry}`),
+		'/opt/dedalo',
+		'/var/lib/dedalo-install',
+		`${own}/client`,
+	].find((place) => pathsOverlap(media, place));
+	const system =
+		SYSTEM_TREES.find((tree) => sameOrInside(media, tree)) ??
+		SHARED_ROOTS.find((root) => media === root);
+	// Under /srv/dedalo each instance has its own directory: never another's place.
+	const foreign = sameOrInside(media, '/srv/dedalo') && !media.startsWith(`${own}/`);
+	return taken ?? system ?? (foreign ? '/srv/dedalo' : null);
+}
+
+/** Can the segment checks read `path`? One they cannot has its own refusal already. */
+function readableMediaPath(path: string): boolean {
+	return isAbsolute(path) && normalizedDeep(path) && PLAIN_SEGMENTS.test(path);
+}
+
 /**
- * THE ROOT RULE (deploy/nginx.conf; src/config/catalog/media.ts): the site's
- * `root` + `/dedalo/<DEDALO_MEDIA_DIR>` must BE MEDIA_PATH. The engine builds
- * every media URL under `/dedalo/<DEDALO_MEDIA_DIR>/`, and the installer keeps
- * that name at its default (`media`), so MEDIA_PATH must end in
- * `/dedalo/media` — any other path has no root that serves it (a
- * `/…/dedalo/files` would resolve every URL to a `…/dedalo/media` that does
- * not exist: install_host_render_tripwire (d)).
+ * WHERE THE MEDIA MAY BE (owner decision 2026-12-29). The site maps `/dedalo/media` to
+ * MEDIA_PATH itself, so any directory named `media` serves — beside the code, or on its
+ * own volume — as long as it is not one the web server must never serve, nor one of the system's.
  */
-function mediaRootErrors(a: InstallAnswers, problems: Problems): void {
-	if (a.media_path !== '' && !/^\/.+\/dedalo\/media$/.test(a.media_path)) {
+function mediaPlaceErrors(a: InstallAnswers, problems: Problems): void {
+	if (!readableMediaPath(a.media_path)) return;
+	// The name is the URL's (/dedalo/media): the publication agent of a one-machine host
+	// reads it from the recorded path (host_agent init/observe.ts, layout.ts mediaBackend).
+	if (!a.media_path.endsWith('/media')) {
 		problems.push(
 			problem(
 				'media_path',
-				`media_path '${a.media_path}' must end in /dedalo/media (the web root rule: root + /dedalo/<DEDALO_MEDIA_DIR> == MEDIA_PATH, and the installer keeps DEDALO_MEDIA_DIR=media)`,
+				`media_path '${a.media_path}' must end in /media (the directory has the name its web address has, /dedalo/media)`,
 			),
 		);
+		return;
 	}
+	const place = mediaPlace(a);
+	if (place === null) return;
+	problems.push(
+		problem(
+			'media_path',
+			`media_path '${a.media_path}' overlaps ${place}, which the installer never serves to the web — choose a directory of its own, e.g. ${a.install_dir || exampleDir(a)}/media`,
+		),
+	);
+}
+
+/** The client's source: the engine's published copy, or the code's own client/. */
+function clientSourceErrors(a: InstallAnswers, problems: Problems): void {
+	if (CLIENT_SOURCES.includes(a.client_source)) return;
+	problems.push(problem('client_source', 'client_source must be published|code'));
 }
 
 /** The docker/trial-only answers: where the image comes from. */

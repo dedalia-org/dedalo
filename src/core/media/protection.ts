@@ -127,7 +127,9 @@ export const MEDIA_SCRIPT_DENY_PATTERN = 'phps?|phtml|phar|pht|cgi|pl|py|rb|sh|l
 // 10 (RDA-242/395): the hash is taken from the rendered text, so every value in it counts;
 // a neutral rule after MEDIA_HTACCESS_ADDONS keeps the default deny unconditional.
 // 11 (RDA-876): the nginx header names the refresh of root's copy (comment only).
-export const TEMPLATE_VERSION = 11;
+// 12 (2026-12-29): the nginx rules carry `alias "<MEDIA_PATH>/"`, so the media may be in any
+// folder and the site needs no `root` around it.
+export const TEMPLATE_VERSION = 12;
 
 /** The effective access mode. 'off' is a GENERATOR-only value — never returned here. */
 export type MediaAccessMode = 'private' | 'publication' | false;
@@ -1576,6 +1578,8 @@ export function buildNginxConf(mode: RuleMode, qualities: string[] = []): string
 		'# php handler) can take a media request away from this gate. Regex locations',
 		'# NESTED here are still evaluated, in order — the hardening, then Rule B.',
 		`location ^~ ${url}/ {`,
+		'\t# The files, from MEDIA_PATH itself: the site needs no `root` that ends at it.',
+		`\talias "${root}/";`,
 		...nginxHardeningLocations(url).map(nest),
 	];
 

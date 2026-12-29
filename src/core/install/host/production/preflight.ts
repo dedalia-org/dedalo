@@ -39,6 +39,7 @@
  */
 
 import { bootstrapMention } from '../../../../config/units_refresh_command.ts';
+import { sameOrInside } from '../../install_validation.ts';
 import type { HostCtx, HostPlanCtx, HostRunResult, HostStepDefinition } from '../contract.ts';
 import { gatherHostFacts, type HostFacts } from '../facts.ts';
 import { type FirewallVerdict, firewallVerdict } from '../firewall.ts';
@@ -64,11 +65,19 @@ import {
 } from '../web/apache_backend.ts';
 import { httpNameClash, instanceHttpNames, serverNameClash } from '../web/clash.ts';
 import { siteNames } from '../web/site.ts';
+import type { PathFact } from './account_facts.ts';
 import { claimProblems } from './address_claims.ts';
 import { ran, sitePath, webFlavor } from './common.ts';
 import { identityOf, instanceDirs, ownedDirs } from './identity.ts';
 import { instanceTakenSentence } from './identity_rules.ts';
-import { ontologySourceAccessProblems } from './ontology_source_access.ts';
+import {
+	grants,
+	ontologySourceAccessProblems,
+	type Reader,
+	readerOf,
+	TRAVERSE,
+} from './ontology_source_access.ts';
+import { selinuxApplies, UNSEARCHABLE_TYPES } from './selinux.ts';
 import { foreignAuthority, institutionCertVerdict } from './tls.ts';
 
 /** Refuse with every problem, joined (the operator fixes them all in one pass). */
@@ -252,15 +261,111 @@ function dirProblems(ctx: HostCtx): string[] {
 			);
 		});
 	return [
-		...taken.map(
-			(path) =>
-				`${path} already exists — the installer creates the instance's directories itself and never takes over an existing one (remove it or choose another path)`,
+		...taken.map((path) =>
+			path === ctx.paths.media
+				? `${path} already exists — the installer creates the media directory itself and never takes over an existing one. Do not delete it: move it aside (mv ${path} ${path}.old) and copy its content into the new one after the install, or choose another --media-path`
+				: `${path} already exists — the installer creates the instance's directories itself and never takes over an existing one (remove it or choose another path)`,
 		),
 		...shared.map(
 			(spec) =>
 				`${spec.path} exists but is not a root-owned directory others can traverse — the installer never changes it`,
 		),
 	];
+}
+
+/**
+ * The web server's account for `fact`: never the service user, but in its group — and
+ * nginx's keeps its own group (a hosting home is often `site:www-data 0750`). Apache's
+ * instance backend is in the service group alone.
+ */
+function webReader(ctx: HostCtx, fact: PathFact): Reader {
+	const web = webFlavor(ctx).user;
+	const service = readerOf('the web server', ctx.paths.group, {
+		user: null,
+		group: ctx.facts.account.group,
+	});
+	return ctx.facts.web.kind === 'nginx' && fact.group === web
+		? { ...service, group: web, gid: null }
+		: service;
+}
+
+/** The existing directories the web server passes through to what the site serves. */
+function passedThrough(ctx: HostCtx): PathFact[] {
+	const { folder, ancestors, mediaAncestors } = ctx.facts.account;
+	const code = ctx.paths.clientPublish === null ? [folder, ...ancestors] : [];
+	const all = [...(mediaAncestors ?? []), ...code];
+	// A folder the installer creates or adopts is 0750 with the service group.
+	const used = identityOf(ctx).folder.kind === 'owned';
+	return all.filter(
+		(fact, at) =>
+			fact.exists &&
+			(used || fact.path !== folder.path) &&
+			all.findIndex((other) => other.path === fact.path) === at,
+	);
+}
+
+/**
+ * The web server must be able to pass through every parent of what it serves, wherever the
+ * media is: a hosting home is often 0700, and the installer never re-modes one. Nothing
+ * later says so — the final public check expects 404 of unpublished media.
+ */
+function reachProblems(ctx: HostCtx): string[] {
+	const { paths, facts } = ctx;
+	return passedThrough(ctx)
+		.filter((fact) => !grants(fact, webReader(ctx, fact), TRAVERSE))
+		.map((fact) => {
+			// Never a chgrp: the group a home has may be how the host's other sites are reached.
+			const mode = fact.group === paths.group ? 'g+x' : 'o+x';
+			const media = facts.account.mediaAncestors?.some((item) => item.path === fact.path) === true;
+			const other = [
+				...(media ? [`--media-path /srv/dedalo/${paths.instance}/media`] : []),
+				...(paths.clientPublish === null ? ['--client-source published'] : []),
+			].join(' and ');
+			return `${fact.path} (${fact.owner}:${fact.group}, mode ${fact.mode.toString(8).padStart(4, '0')}) cannot be entered by the web server, which joins group ${paths.group} and serves files below it — let it pass through (chmod ${mode} ${fact.path}: it can then be entered, not listed), or use ${other}`;
+		});
+}
+
+/**
+ * SELinux: the web server reads only what carries a web label, and passes only through
+ * directories its policy lets it search. An update replaces the code tree unlabelled, and an
+ * existing folder is never relabelled, so neither can be served.
+ */
+function selinuxServedProblems(ctx: HostCtx): string[] {
+	if (!selinuxApplies(ctx)) return [];
+	const { paths } = ctx;
+	const elsewhere = `--media-path /srv/dedalo/${paths.instance}/media`;
+	const existing =
+		sameOrInside(paths.media, paths.instanceDir) && identityOf(ctx).folder.kind !== 'create';
+	return [
+		...(paths.clientPublish === null
+			? [
+					'client_source code cannot be used where SELinux is active: the installer gives the code folder no label for the web server — use --client-source published',
+				]
+			: []),
+		...(existing
+			? [
+					`the media directory ${paths.media} is inside the existing folder ${paths.instanceDir}, whose SELinux label the installer never changes, so the web server could not reach it — use ${elsewhere}, or an install folder that does not exist yet`,
+				]
+			: (ctx.facts.mediaLabels ?? []).flatMap((label) => labelProblem(label, elsewhere))),
+	];
+}
+
+/** One parent of the media directory whose label stops the web server. */
+function labelProblem(label: { path: string; type: string | null }, elsewhere: string): string[] {
+	const { path, type } = label;
+	if (type === null) {
+		return [`the SELinux label of ${path}, a parent of the media directory, could not be read`];
+	}
+	if (!UNSEARCHABLE_TYPES.includes(type)) return [];
+	const relabel = type === 'unlabeled_t' ? `give it its label (restorecon ${path}), or ` : '';
+	return [
+		`${path}, a parent of the media directory, has the SELinux label ${type}, which the web server may not pass through — ${relabel}use ${elsewhere}`,
+	];
+}
+
+/** Can the web server reach what the site serves (media, the client)? */
+function servedProblems(ctx: HostCtx): string[] {
+	return [...reachProblems(ctx), ...selinuxServedProblems(ctx)];
 }
 
 /**
@@ -376,6 +481,7 @@ async function evaluate(ctx: HostCtx): Promise<PreflightVerdict> {
 		...hostProblems(planCtx),
 		...webServerClash(planCtx, ctx.fs),
 		...dirProblems({ ...ctx, ...planCtx }),
+		...servedProblems({ ...ctx, ...planCtx }),
 		...ontologySourceAccessProblems({ ...ctx, ...planCtx }),
 		...tls.problems,
 	];

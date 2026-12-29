@@ -240,7 +240,7 @@ function placeholderAnswers(overrides: Partial<InstallAnswers> = {}): InstallAns
 		install_dir: '@@DIR@@',
 		service_user: '@@USER@@',
 		service_group: '@@GROUP@@',
-		media_path: '/srv/dedalo/@@INSTANCE@@/dedalo/media',
+		media_path: '@@DIR@@/media',
 		unix_socket: '/run/dedalo-@@INSTANCE@@/dedalo_ts.sock',
 		backup_dir: '@@BACKUP_DIR@@',
 		backup_site_builder: false,

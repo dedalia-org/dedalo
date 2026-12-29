@@ -33,7 +33,7 @@ import {
 	writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import {
 	apacheBinary,
 	apacheMainConf,
@@ -74,9 +74,26 @@ function foreignTarget(): string {
 	return file;
 }
 
+/** Files of the install folder beside the media (and beside the code's client). */
+const UNSERVED = [
+	'private/.env',
+	'backups/db/dump.backup',
+	'dedalo/package.json',
+	'dedalo/client/other.txt',
+] as const;
+
 /** The scratch instance: media + client-publish trees, links planted. */
 function scratchTrees(root: string): { media: string; publish: string; foreign: string } {
-	const media = join(root, 'www', 'dedalo', 'media');
+	// The installer's default place: in the install folder, beside what is never served.
+	const media = join(root, 'home', 'media');
+	for (const secret of UNSERVED) {
+		mkdirSync(dirname(join(root, 'home', secret)), { recursive: true });
+		writeFileSync(join(root, 'home', secret), 'NEVER-SERVED');
+	}
+	// The code's own client (client_source `code`): the leg that serves it reads this page.
+	const page = join(root, 'home', 'dedalo', 'client', 'dedalo', 'core', 'page');
+	mkdirSync(page, { recursive: true });
+	writeFileSync(join(page, 'page.js'), 'CODE-PAGE');
 	mkdirSync(join(media, 'image'), { recursive: true });
 	writeFileSync(join(media, 'image', 'real.jpg'), 'REAL-MEDIA');
 	const foreign = foreignTarget();
@@ -97,7 +114,9 @@ function scratchTrees(root: string): { media: string; publish: string; foreign: 
 	return { media, publish, foreign };
 }
 
-function siteInput(root: string, httpsPort: number): SiteInput {
+type ClientSource = 'published' | 'code';
+
+function siteInput(root: string, httpsPort: number, source: ClientSource): SiteInput {
 	const { media, publish } = scratchTrees(root);
 	mkdirSync(join(root, 'log'), { recursive: true });
 	const cert = { fullchain: join(root, 'cert.pem'), key: join(root, 'key.pem') };
@@ -136,9 +155,13 @@ function siteInput(root: string, httpsPort: number): SiteInput {
 		media_access_mode: 'false',
 		tls_mode: 'files',
 		tls_extra_names: '',
+		client_source: source,
 	} as unknown as InstallAnswers;
 	return {
-		paths: { ...instancePaths(answers, '1.4.5', 'ded_zzsym'), clientPublish: publish },
+		paths: {
+			...instancePaths(answers, '1.4.5', 'ded_zzsym'),
+			...(source === 'published' ? { clientRoot: join(publish, 'dedalo') } : {}),
+		},
 		answers,
 		stamp: dropinStamp('zzsym', `sha256:${'ab'.repeat(32)}`),
 		cert,
@@ -181,8 +204,53 @@ async function waitTls(
 	throw new Error(`nothing answered TLS on 127.0.0.1:${port}: ${said.slice(-2000)}`);
 }
 
-/** The five legs, against a server already up on `port`. */
+/** The raw request line's status: `fetch` would resolve `..` before sending it. */
+function rawStatus(port: number, path: string): number {
+	const made = sh([
+		'curl',
+		'-sk',
+		'--path-as-is',
+		'-o',
+		'/dev/null',
+		'-w',
+		'%{http_code}',
+		'-H',
+		`Host: ${HOST}`,
+		`https://127.0.0.1:${port}${path}`,
+	]);
+	return Number(made.out.trim());
+}
+
+/** No address reaches a file of the install folder beside the media or the client. */
+function siblingLegs(port: number): void {
+	expect(rawStatus(port, '/dedalo/media/image/real.jpg')).toBe(200);
+	for (const secret of UNSERVED) {
+		for (const path of [
+			`/${secret}`,
+			`/dedalo/${secret}`,
+			`/dedalo/media/../${secret}`,
+			`/dedalo/media../${secret}`,
+			`/dedalo/media/%2e%2e/${secret}`,
+			`/dedalo/media/..%2f${secret}`,
+			`/dedalo../${secret}`,
+			`/dedalo/../../../${secret}`,
+			`/dedalo/%2e%2e/%2e%2e/%2e%2e/${secret}`,
+		]) {
+			const status = rawStatus(port, path);
+			expect(status >= 300 && status < 600, `${path}: ${status}`).toBe(true);
+		}
+	}
+}
+
+/** client_source `code`: the page is the code folder's, and nothing around it is served. */
+async function codeLegs(port: number): Promise<void> {
+	expect(await get(port, '/dedalo/core/page/page.js')).toEqual({ status: 200, body: 'CODE-PAGE' });
+	siblingLegs(port);
+}
+
+/** The legs, against a server already up on `port`. */
 async function legs(port: number, foreign: string): Promise<void> {
+	siblingLegs(port);
 	// (a) the engine's own files and its one-owner release link still serve
 	expect(await get(port, '/dedalo/media/image/real.jpg')).toEqual({
 		status: 200,
@@ -215,48 +283,52 @@ describe.skipIf(nginxMissing && !LINUX)('nginx serves no planted foreign symlink
 		expect(nginxMissing ? 'nginx/openssl missing on PATH' : 'present').toBe('present');
 	});
 
-	test('the rendered site: own files + release link 200, foreign links refused', async () => {
-		const root = join(DIR, 'nginx');
-		mkdirSync(root);
-		const port = freePort();
-		const site = renderNginxSite(siteInput(root, port))
-			.split('\n')
-			.filter((line) => !/^\s*listen \[::\]/.test(line))
-			.join('\n');
-		writeFileSync(join(root, 'site.conf'), site);
-		const tmp = join(root, 'nginx_tmp');
-		mkdirSync(tmp);
-		writeFileSync(
-			join(root, 'nginx.conf'),
-			[
-				'daemon off;',
-				`pid ${root}/nginx.pid;`,
-				`error_log ${root}/nginx_error.log warn;`,
-				'events { worker_connections 64; }',
-				'http {',
-				'\taccess_log off;',
-				...['client_body', 'proxy', 'fastcgi', 'uwsgi', 'scgi'].map(
-					(t) => `\t${t}_temp_path ${tmp}/${t};`,
-				),
-				'\ttypes { image/jpeg jpg; text/html html; text/plain txt; }',
-				`\tinclude ${root}/site.conf;`,
-				'}',
-				'',
-			].join('\n'),
-		);
-		const server = Bun.spawn([NGINX as string, '-p', root, '-c', join(root, 'nginx.conf')], {
-			stdin: 'ignore',
-			stdout: 'pipe',
-			stderr: 'pipe',
-		});
-		try {
-			await waitTls(port, server, join(root, 'nginx_error.log'));
-			await legs(port, foreignTarget());
-		} finally {
-			server.kill('SIGQUIT');
-			await server.exited;
-		}
-	}, 30_000);
+	test.each(['published', 'code'] as const)(
+		'the rendered site (client %s): own files 200, foreign links and the media siblings refused',
+		async (source) => {
+			const root = join(DIR, `nginx_${source}`);
+			mkdirSync(root);
+			const port = freePort();
+			const site = renderNginxSite(siteInput(root, port, source))
+				.split('\n')
+				.filter((line) => !/^\s*listen \[::\]/.test(line))
+				.join('\n');
+			writeFileSync(join(root, 'site.conf'), site);
+			const tmp = join(root, 'nginx_tmp');
+			mkdirSync(tmp);
+			writeFileSync(
+				join(root, 'nginx.conf'),
+				[
+					'daemon off;',
+					`pid ${root}/nginx.pid;`,
+					`error_log ${root}/nginx_error.log warn;`,
+					'events { worker_connections 64; }',
+					'http {',
+					'\taccess_log off;',
+					...['client_body', 'proxy', 'fastcgi', 'uwsgi', 'scgi'].map(
+						(t) => `\t${t}_temp_path ${tmp}/${t};`,
+					),
+					'\ttypes { image/jpeg jpg; text/html html; text/plain txt; }',
+					`\tinclude ${root}/site.conf;`,
+					'}',
+					'',
+				].join('\n'),
+			);
+			const server = Bun.spawn([NGINX as string, '-p', root, '-c', join(root, 'nginx.conf')], {
+				stdin: 'ignore',
+				stdout: 'pipe',
+				stderr: 'pipe',
+			});
+			try {
+				await waitTls(port, server, join(root, 'nginx_error.log'));
+				await (source === 'code' ? codeLegs(port) : legs(port, foreignTarget()));
+			} finally {
+				server.kill('SIGQUIT');
+				await server.exited;
+			}
+		},
+		30_000,
+	);
 });
 
 const apacheMissing = APXS === null || OPENSSL === null;
@@ -267,41 +339,45 @@ describe.skipIf(apacheMissing && !LINUX)(
 			expect(apacheMissing ? 'apxs/openssl missing on PATH' : 'present').toBe('present');
 		});
 
-		test('the rendered site: own files + release link 200, foreign links refused', async () => {
-			const root = join(DIR, 'apache');
-			mkdirSync(join(root, 'www'), { recursive: true });
-			const port = freePort();
-			const input = siteInput(root, port);
-			// The instance's own backend reads the files (owner ruling E4): ITS render is what
-			// follows or refuses a link — its `<Directory />` keeps FollowSymLinks on (the
-			// distribution default — the hostile case), the trees' own blocks must refuse.
-			const backend = localBackend(join(root, 'backend'), input.paths.instance, freePort());
-			mkdirSync(backend.dir);
-			const backendServer = startLocalApacheBackend(input, backend);
-			writeFileSync(join(root, 'site.conf'), renderApacheSite(input, backend));
-			// The harness's main conf: Listen on the site's https port, a PERMISSIVE
-			// `<Directory />` (Apache's default Options keep FollowSymLinks on — the hostile case).
-			const main = apacheMainConf(root, port, join(root, 'site.conf'), true, {
-				modules: ['ssl', 'proxy', 'proxy_http', 'log_config'],
-			});
-			writeFileSync(join(root, 'httpd.conf'), main);
-			const server = Bun.spawn(
-				[apacheBinary(), '-d', root, '-f', join(root, 'httpd.conf'), '-DFOREGROUND'],
-				{
-					stdin: 'ignore',
-					stdout: 'pipe',
-					stderr: 'pipe',
-				},
-			);
-			try {
-				await waitBackend(backend, backendServer);
-				await waitTls(port, server, join(root, 'httpd_error.log'));
-				await legs(port, foreignTarget());
-			} finally {
-				server.kill('SIGTERM');
-				backendServer.kill('SIGTERM');
-				await Promise.all([server.exited, backendServer.exited]);
-			}
-		}, 30_000);
+		test.each(['published', 'code'] as const)(
+			'the rendered site (client %s): own files 200, foreign links and the media siblings refused',
+			async (source) => {
+				const root = join(DIR, `apache_${source}`);
+				mkdirSync(join(root, 'www'), { recursive: true });
+				const port = freePort();
+				const input = siteInput(root, port, source);
+				// The instance's own backend reads the files (owner ruling E4): ITS render is what
+				// follows or refuses a link — its `<Directory />` keeps FollowSymLinks on (the
+				// distribution default — the hostile case), the trees' own blocks must refuse.
+				const backend = localBackend(join(root, 'backend'), input.paths.instance, freePort());
+				mkdirSync(backend.dir);
+				const backendServer = startLocalApacheBackend(input, backend);
+				writeFileSync(join(root, 'site.conf'), renderApacheSite(input, backend));
+				// The harness's main conf: Listen on the site's https port, a PERMISSIVE
+				// `<Directory />` (Apache's default Options keep FollowSymLinks on — the hostile case).
+				const main = apacheMainConf(root, port, join(root, 'site.conf'), true, {
+					modules: ['ssl', 'proxy', 'proxy_http', 'log_config'],
+				});
+				writeFileSync(join(root, 'httpd.conf'), main);
+				const server = Bun.spawn(
+					[apacheBinary(), '-d', root, '-f', join(root, 'httpd.conf'), '-DFOREGROUND'],
+					{
+						stdin: 'ignore',
+						stdout: 'pipe',
+						stderr: 'pipe',
+					},
+				);
+				try {
+					await waitBackend(backend, backendServer);
+					await waitTls(port, server, join(root, 'httpd_error.log'));
+					await (source === 'code' ? codeLegs(port) : legs(port, foreignTarget()));
+				} finally {
+					server.kill('SIGTERM');
+					backendServer.kill('SIGTERM');
+					await Promise.all([server.exited, backendServer.exited]);
+				}
+			},
+			30_000,
+		);
 	},
 );

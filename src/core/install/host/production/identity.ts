@@ -19,7 +19,7 @@
  *    chmodded, nor is its parent);
  *  - INSIDE the folder (private/ 0700, backups/ 0750 — the code updater's
  *    backup root — and the backup dir when it lies there) and inside the
- *    instance's web root: made BY THE SERVICE USER;
+ *    /srv/dedalo/<i> (published client), and MEDIA_PATH: made BY THE SERVICE USER;
  *  - the root-owned 0755 ones root-run units read from (/opt/dedalo/…, the
  *    challenge root's parents) and the shared roots (/srv/dedalo): root's.
  *
@@ -39,7 +39,7 @@
  * existing account is never removed: no userdel/groupdel is ever listed for it.
  */
 
-import { isAbsolute } from 'node:path';
+import { dirname, isAbsolute } from 'node:path';
 import { sameOrInside } from '../../install_validation.ts';
 import type {
 	ExecCommand,
@@ -51,6 +51,7 @@ import type {
 } from '../contract.ts';
 import { executeCommands, runExec } from '../execute.ts';
 import type { HostFs } from '../fs.ts';
+import { usesSrv } from '../layout.ts';
 import { hostRefuse } from '../refuse.ts';
 import { dropEntry, updateEntry } from '../registry.ts';
 import { exec, probe, probeOk, probeText, ran, remember, verdictOf, webFlavor } from './common.ts';
@@ -113,10 +114,46 @@ function below(path: string, dir: string): boolean {
 	return path !== dir && sameOrInside(path, dir);
 }
 
-/** Is `path` inside a tree the service user controls (its folder, its web root, /srv/dedalo/<i>)? */
+/** Is `path` inside a tree the service user controls (its folder, /srv/dedalo/<i>)? */
 function userTree(ctx: HostPlanCtx, path: string): boolean {
-	const { instanceDir, srv, webRoot } = ctx.paths;
-	return sameOrInside(path, instanceDir) || below(path, srv) || below(path, webRoot);
+	const { instanceDir, srv } = ctx.paths;
+	return sameOrInside(path, instanceDir) || below(path, srv);
+}
+
+/** The directories strictly between `base` and `path`, the topmost first. */
+export function between(base: string, path: string): string[] {
+	const list: string[] = [];
+	for (let dir = dirname(path); below(dir, base); dir = dirname(dir)) list.unshift(dir);
+	return list;
+}
+
+/**
+ * MEDIA_PATH and its missing parents. Inside a tree the service user controls, all are the
+ * user's. Elsewhere an existing parent is SHARED (a volume's mount point, a home): used as
+ * it is, judged by the verdict; the missing ones are made by whoever the verdict says.
+ */
+function mediaDirs(ctx: HostPlanCtx): DirSpec[] {
+	const { media, instanceDir, srv } = ctx.paths;
+	const base = [instanceDir, srv].find((dir) => below(media, dir));
+	if (base !== undefined) {
+		return [...between(base, media), media].map((path) => own(ctx, path, 0o750, true));
+	}
+	const byUser = identityOf(ctx).mediaBy === 'user';
+	const known = ctx.facts.account.mediaAncestors ?? [];
+	const missing = between('/', media).filter(
+		(path) => !known.some((fact) => fact.path === path && fact.exists),
+	);
+	return [
+		...missing.map((path) => (byUser ? own(ctx, path, 0o750, true) : rootDir(path))),
+		own(ctx, media, 0o750, byUser),
+	];
+}
+
+/** /srv/dedalo/<i> and the published client in it, when the instance uses them. */
+function srvDirs(ctx: HostPlanCtx): DirSpec[] {
+	const { paths } = ctx;
+	if (!usesSrv(paths)) return [];
+	return [rootDir('/srv/dedalo'), own(ctx, paths.srv, 0o750, false)];
 }
 
 /** Can root make the backup dir (outside the folder) by path — every existing parent root's and non-world-writable? */
@@ -136,12 +173,9 @@ function instanceOwnDirs(ctx: HostPlanCtx): DirSpec[] {
 		own(ctx, paths.instanceBackups, 0o750, true),
 		mine(paths.backupDir),
 		mine(paths.backupStateDir),
-		rootDir('/srv/dedalo'),
-		own(ctx, paths.srv, 0o750, false),
-		own(ctx, paths.webRoot, 0o750, userTree(ctx, paths.webRoot)),
-		own(ctx, `${paths.webRoot}/dedalo`, 0o750, true),
-		own(ctx, paths.media, 0o750, true),
-		own(ctx, paths.clientPublish, 0o750, true),
+		...srvDirs(ctx),
+		...mediaDirs(ctx),
+		...(paths.clientPublish === null ? [] : [own(ctx, paths.clientPublish, 0o750, true)]),
 	];
 }
 
@@ -374,12 +408,22 @@ function userRemove(ctx: HostPlanCtx, args: string[], label: string): ExecComman
 	return exec(ctx, 'rm', args, label, { as: 'instance', okExit: [0, 1] });
 }
 
-/** Remove what the install left inside the folder, as the user (private/ always; all when no backup remains). */
+/**
+ * Remove what the install left inside the folder, as the user (private/ always; all when no
+ * backup remains) — NEVER THE MEDIA: originals are not the install's to delete, wherever they
+ * are. An empty media tree goes with pruneUserTrees; one that holds a file stays, and keeps
+ * the folder and the user.
+ */
 async function undoInside(ctx: HostCtx, keep: boolean): Promise<void> {
 	const dir = ctx.paths.instanceDir;
 	const created = ctx.created.install_dir;
 	const whole = !keep && created !== null && created.how !== 'adopted';
-	const targets = whole ? ctx.fs.list(dir).map((name) => `${dir}/${name}`) : [ctx.paths.privateDir];
+	const targets = whole
+		? ctx.fs
+				.list(dir)
+				.map((name) => `${dir}/${name}`)
+				.filter((path) => !sameOrInside(ctx.paths.media, path))
+		: [ctx.paths.privateDir];
 	if (targets.length > 0 && ctx.fs.exists(dir)) {
 		await runExec(
 			userRemove(ctx, ['-rf', '--', ...targets], `remove what this install left in ${dir}`),
@@ -461,8 +505,8 @@ async function removeGroup(ctx: HostCtx): Promise<string> {
 
 /** The instance paths a file of the service user may still be in (the existing ones). */
 function instancePaths(ctx: HostCtx): string[] {
-	const { instanceDir, srv, backupDir, instanceBackups } = ctx.paths;
-	return [...new Set([instanceDir, srv, backupDir, instanceBackups])].filter(
+	const { instanceDir, srv, media, backupDir, instanceBackups } = ctx.paths;
+	return [...new Set([instanceDir, srv, media, backupDir, instanceBackups])].filter(
 		(path) => isAbsolute(path) && ctx.fs.exists(path),
 	);
 }
@@ -539,15 +583,19 @@ async function removeAccount(ctx: HostCtx, keep: string | null): Promise<string>
 }
 
 /**
- * The EMPTY directories under the trees this install made outside the folder
- * (the web root: the engine's media tree — C3-9), removed AS THE USER (root
+ * The EMPTY directories under the media tree, and under the trees this install made outside
+ * the folder
+ * (the published client; media on its own volume — C3-9), removed AS THE USER (root
  * never works by path in a tree another account controls — B1). Files are
  * never removed: a tree that still holds one keeps the user (removeAccount).
  */
 async function pruneUserTrees(ctx: HostCtx): Promise<void> {
 	const dir = ctx.paths.instanceDir;
-	const trees = ctx.created.user_dirs.filter(
-		(path) => !sameOrInside(path, dir) && ctx.fs.exists(path),
+	// Media on its own volume was made by root (created.dirs), and is the user's all the same.
+	const media = ctx.created.dirs.filter((path) => path === ctx.paths.media);
+	const trees = [...ctx.created.user_dirs, ...media].filter(
+		(path) =>
+			(!sameOrInside(path, dir) || sameOrInside(path, ctx.paths.media)) && ctx.fs.exists(path),
 	);
 	const tops = trees.filter((path) => !trees.some((other) => below(path, other)));
 	for (const path of tops) {

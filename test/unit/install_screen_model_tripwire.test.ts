@@ -494,7 +494,7 @@ describe('screen model — every default is the plan’s (c)', () => {
 		);
 	});
 
-	test('production: the names derive from the instance (the peer role ded_<i>, the root-rule media path); docker/trial: the stack constants', () => {
+	test('production: the names derive from the instance (the peer role ded_<i>, the media in the install folder); docker/trial: the stack constants', () => {
 		const production = modelInput({ ...MAXIMAL_RAW, instance: 'prado' });
 		const existing = modelInput({ ...MAXIMAL_RAW, instance: 'prado', db_mode: 'existing' });
 		const derived = routeDefaults('production', 'prado');
@@ -519,8 +519,9 @@ describe('screen model — every default is the plan’s (c)', () => {
 		expect(derived.db_username).toBe('ded_prado');
 		expect(questionFor(production, 'service_group')?.default).toBe('');
 		expect(derived.db_socket).toBe('/var/run/postgresql');
-		// THE ROOT RULE: root (/srv/dedalo/prado) + /dedalo/media == MEDIA_PATH (critique B1).
-		expect(derived.media_path).toBe('/srv/dedalo/prado/dedalo/media');
+		// Owner decision 2026-12-29: the media beside the code, mapped by an alias.
+		expect(derived.media_path).toBe('/home/ded_prado/media');
+		expect(derived.client_source).toBe('published');
 		// The instance changes → the defaults follow (nothing was stored for them).
 		const renamed = modelInput({ ...MAXIMAL_RAW, instance: 'goya' });
 		expect(questionFor(renamed, 'db_database')?.default).toBe('dedalo_goya');
@@ -585,6 +586,7 @@ function hostingVerdict(): IdentityVerdict {
 		user: { name: 'my_domain.org', create: false, uid: 10001, shell: '/bin/bash' },
 		group: { name: 'psacln', create: false, withUser: false, primaryOf: 'my_domain.org' },
 		folder: { kind: 'create', by: 'user', ancestors: [] },
+		mediaBy: 'user',
 		parent: '/home/my_domain.org',
 	};
 }

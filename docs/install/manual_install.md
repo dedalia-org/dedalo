@@ -33,18 +33,20 @@ The two worked examples on this page:
 | install folder `DIR` | `/home/ded_prado` | `/home/my_domain.org/dedalo` |
 | its parent | `/home` (root's) | `/home/my_domain.org` (the account's) |
 | the release tree | `/home/ded_prado/dedalo` | `/home/my_domain.org/dedalo/dedalo` |
-| `MEDIA_PATH` | `/srv/dedalo/prado/dedalo/media` | `/srv/dedalo/my_domain/dedalo/media` |
+| `MEDIA_PATH` | `/home/ded_prado/media` | `/home/my_domain.org/dedalo/media` |
 | socket | `/run/dedalo-prado/dedalo_ts.sock` | `/run/dedalo-my_domain/dedalo_ts.sock` |
 | database and role | `dedalo_prado`, role `ded_prado` | `dedalo_my_domain`, role `my_domain` |
 | units | `dedalo-ts@prado` and its siblings | `dedalo-ts@my_domain` and its siblings |
 
-Only the install folder, the service user and group, and the backup directory are yours to choose. The other paths are **fixed by the shared units and the policy module**, so they follow the instance name:
+Only the install folder, the service user and group, and the media and backup directories are yours to choose. The other paths are **fixed by the shared units and the policy module**, so they follow the instance name:
 
 - `/opt/dedalo/instances/<i>/bin/`: the site-builder backup unit names it;
 - `/opt/dedalo/bun/<pin>/bun`: the SELinux module labels exactly this path;
 - `/run/dedalo-<i>/`: the server unit's `RuntimeDirectory=dedalo-%i` creates it at every start.
 
-The media root, `MEDIA_PATH`, is `/srv/dedalo/<i>/dedalo/media` on this page. When the media lives on a volume of its own, mount that volume there. Its file system must have hard links (ext4, XFS, Btrfs, ZFS or NFS; exFAT, FAT and some network shares do not have them).
+The media root, `MEDIA_PATH`, is `$DIR/media` on this page. When the media lives on a volume of its own, mount the volume at a parent (`/data`, say) and set `MEDIA=/data/media`: the directory is named `media` and does not exist yet. Then write that path wherever a file below has `@@DIR@@/media`. When it is in neither `$DIR` nor `/srv/dedalo/$I`, also add it to the writable roots of the server drop-in and its manifest, **on the line just after `/srv/dedalo/@@INSTANCE@@`** in both: the installer compares these files byte for byte.
+
+The web server must be able to pass through **every parent** of the media directory. An existing account's home is often closed to it (`0700`): [`host_identity`](#manual-host_identity) opens it for passing only. On the RHEL family with SELinux active, a user's home stays closed whatever its mode: when `$DIR` is inside one, or is a folder you did not create, set `MEDIA=/srv/dedalo/$I/media` now, before any step. The same holds for an instance built from an earlier release's page, whose media is in `/srv/dedalo/<i>/dedalo/media`: nothing has to move. Its file system must have hard links (ext4, XFS, Btrfs, ZFS or NFS; exFAT, FAT and some network shares do not have them).
 
 The account rules are the installer's: [The install folder and the service account](production.md#the-install-folder-and-the-service-account). In short, use a regular account that is not root and is in no privileged group. Use one account, one group and one folder per instance. A group of its own is recommended, because the account that serves the instance joins it: the web server's user on nginx, the instance's own backend account `dw_<i>` on Apache.
 
@@ -76,10 +78,11 @@ DIR=/home/ded_prado          # the install folder                  (/home/my_dom
 BACKUP_DIR=$DIR/backups      # the backup directory
 NAME=dedalo.example.org      # the public address
 EMAIL=it@example.org         # Let's Encrypt only: the expiry notices
-MEDIA=/srv/dedalo/$I/dedalo/media
+MEDIA=$DIR/media
 SOCK=/run/dedalo-$I/dedalo_ts.sock
 BIN=/opt/dedalo/instances/$I/bin
 E=$(printf '%s\n' "$DIR" | sed 's/[][\.^$*+?(){}|]/\\&/g')   # DIR as a regular expression (/home/my_domain\.org/dedalo)
+ME=$(printf '%s\n' "$MEDIA" | sed 's/[][\.^$*+?(){}|]/\\&/g') # MEDIA as a regular expression
 RU="sudo runuser -u $U -g $G --"         # a command run as the service user
 ```
 
@@ -145,7 +148,7 @@ The installer measures the host and refuses, before any change, everything a lat
 test -d /run/systemd/system && echo systemd    # systemd is running
 nginx -v                                       # nginx already installed only: 1.25.1 or newer (`http2 on;`)
 getent passwd "$U"; getent group "$G"          # absent, or the account you mean to use
-sudo ls -ld /srv/dedalo/$I "$DIR/private" "$BACKUP_DIR" /run/dedalo-$I 2>&1   # none may exist
+sudo ls -ld /srv/dedalo/$I "$DIR/private" "$MEDIA" "$BACKUP_DIR" /run/dedalo-$I 2>&1   # none may exist
 ls /etc/systemd/system/ | grep "@$I\."         # no unit or drop-in of this instance
 ls "$SITE" 2>&1                                # no site file for this instance
 ls /var/lib/dedalo-install/instances/ 2>&1     # the other instances on this host
@@ -275,7 +278,7 @@ $RU /usr/bin/install -d -m 0750 "$DIR"
 
 Root never creates anything by path inside a tree another account controls: an account that runs processes could swap a path under it. An existing **empty** folder under root-owned parents can be handed over: root gives it to the service user and group, mode `0750`. An existing folder of the user's own is used as it is.
 
-**The instance's directories.** Inside the folder and inside its web root, the user creates them. The shared and root-run ones belong to root:
+**The instance's directories.** Inside the folder and inside `/srv/dedalo/<i>`, the user creates them. The shared and root-run ones belong to root:
 
 ```shell
 $RU /usr/bin/install -d -m 0700 "$DIR/private"
@@ -283,7 +286,7 @@ $RU /usr/bin/install -d -m 0750 "$DIR/backups"
 $RU /usr/bin/install -d -m 0750 "$BACKUP_DIR" "$BACKUP_DIR/state"   # BACKUP_DIR inside $DIR (the default)
 sudo install -d -o root -g root -m 0755 /srv/dedalo
 sudo install -d -o "$U" -g "$G" -m 0750 "/srv/dedalo/$I"
-$RU /usr/bin/install -d -m 0750 "/srv/dedalo/$I/dedalo" "$MEDIA" "/srv/dedalo/$I/client"
+$RU /usr/bin/install -d -m 0750 "$MEDIA" "/srv/dedalo/$I/client"
 sudo install -d -o root -g root -m 0755 /opt/dedalo /opt/dedalo/bun /opt/dedalo/instances \
   "/opt/dedalo/instances/$I" "/opt/dedalo/instances/$I/bin"
 sudo install -d -o root -g root -m 0755 /var/lib/dedalo-install /var/lib/dedalo-install/acme \
@@ -291,7 +294,15 @@ sudo install -d -o root -g root -m 0755 /var/lib/dedalo-install /var/lib/dedalo-
 sudo install -d -o root -g root -m 0755 "/var/lib/dedalo-install/acme/$I"   # Let's Encrypt only
 ```
 
-A shared directory that already exists (`/srv/dedalo`, `/opt/dedalo`, … on a host with other instances) is used as it is and never re-moded. When the backup directory lies outside the install folder, create it and its `state` with `sudo install -d -o "$U" -g "$G" -m 0750` if every existing parent is root's, otherwise as the user (`$RU /usr/bin/install -d -m 0750`).
+A shared directory that already exists (`/srv/dedalo`, `/opt/dedalo`, … on a host with other instances) is used as it is and never re-moded. When the backup directory lies outside the install folder, create it and its `state` with `sudo install -d -o "$U" -g "$G" -m 0750` if every existing parent is root's, otherwise as the user (`$RU /usr/bin/install -d -m 0750`). The same holds for a `MEDIA` outside both `$DIR` and `/srv/dedalo/$I`.
+
+**The way to the media.** Look at the parents of the media directory:
+
+```shell
+namei -l "$MEDIA"      # every parent needs x for the group $G (when it is that directory's group) or for others
+```
+
+A home such as `/home/my_domain.org` with mode `0700` or `0750` stops the web server. Let it pass through, without a right to list what is there: `sudo chmod o+x /home/my_domain.org`. Do not change the home's group: the web server may reach the account's other sites by it.
 
 **Verify:** `getent passwd "$U"`; `sudo stat -c '%a %U:%G %n' "$DIR" "$DIR/private" "$MEDIA"` prints `750`, `700` and `750`, owned by the service user.
 
@@ -420,11 +431,12 @@ The engine steps fill the database and write the configuration: the seed, the on
 $RU /usr/bin/env HOME="$DIR" "/opt/dedalo/bun/$PIN/bun" run --cwd "$DIR/dedalo" "$DIR/dedalo/scripts/install.ts" \
   --route production --instance "$I" --engine-only \
   --db-user "$U" --pg-bin-path "$PGBIN" --media-access-mode publication \
-  --backup-dir "$BACKUP_DIR" --server-name "$NAME" \
+  --media-path "$MEDIA" --backup-dir "$BACKUP_DIR" --server-name "$NAME" \
   --entity prado --entity-label 'Museo del Prado' --locale es-ES --timezone Europe/Madrid
 ```
 
-- `--route production --instance "$I"` gives the Production defaults that follow the instance name: the database `dedalo_<i>` over the socket `/var/run/postgresql`, `MEDIA_PATH=/srv/dedalo/<i>/dedalo/media`, and the socket `/run/dedalo-<i>/dedalo_ts.sock`.
+- `--route production --instance "$I"` gives the Production defaults that follow the instance name: the database `dedalo_<i>` over the socket `/var/run/postgresql`, and the socket `/run/dedalo-<i>/dedalo_ts.sock`.
+- `--media-path "$MEDIA"` is written as `MEDIA_PATH`: the directory made in `host_identity`.
 - `--db-user "$U"` is required whenever the service user is not `ded_<i>`: the database user is the service user, and the default would be `ded_<i>`.
 - `--pg-bin-path "$PGBIN"` is written as `DEDALO_PG_BIN_PATH`, so the backups dump with the PostgreSQL 18 client.
 - `--backup-dir "$BACKUP_DIR"` is written as `DEDALO_BACKUP_DIR=$BACKUP_DIR/db`, the directory the backup units write. The server's own backups and its directory check then use that directory too, and the instance has one backup location.
@@ -471,7 +483,7 @@ done
 
 Nothing is written when `render` is missing or renders nothing: an empty template would otherwise stay behind, and a second run of the loop would report it as *differs*. The templates name no user and no path of an instance. `dedalo-web@.service` is the template of an Apache instance's own web backend ([`host_web_site`](#manual-host_web_site)); on nginx it is written and never enabled. Each instance-run template runs `/bin/false` until its drop-in gives it a command, so a template without its drop-in never runs anything as root.
 
-**The drop-ins** are this instance's own. Each one goes to `/etc/systemd/system/<unit>@<i>.<type>.d/10-dedalo-install.conf`. The server: the account, the folder, the pinned runtime, the client publish directory — and the **writable roots**. The template runs the engine under `ProtectSystem=strict`, so the whole file system is read-only to it except the paths listed here in `ReadWritePaths=` (each quoted): the install folder, the backup directory, the web root under `/srv/dedalo/<i>` (the media and the published client), the socket directory, the PostgreSQL socket directory and the temp directories. A `DB_SOCKET` elsewhere than `/var/run/postgresql` needs its directory here instead.
+**The drop-ins** are this instance's own. Each one goes to `/etc/systemd/system/<unit>@<i>.<type>.d/10-dedalo-install.conf`. The server: the account, the folder, the pinned runtime, the client publish directory — and the **writable roots**. The template runs the engine under `ProtectSystem=strict`, so the whole file system is read-only to it except the paths listed here in `ReadWritePaths=` (each quoted): the install folder (with the media in it), the backup directory, `/srv/dedalo/<i>` (the published client), the socket directory, the PostgreSQL socket directory and the temp directories. A `DB_SOCKET` elsewhere than `/var/run/postgresql` needs its directory here instead.
 
 ```shell
 sudo install -d -m 0755 "/etc/systemd/system/dedalo-ts@$I.service.d"
@@ -516,7 +528,7 @@ render <<'EOF' | sudo tee "/etc/systemd/system/dedalo-ts@$I.service.d/dedalo-wri
 	],
 	"refresh": "sudo sh install.sh --release \"$URL\" --release-sha256 \"$SHA\" -- --route production --instance @@INSTANCE@@ --refresh-units  # `install.sh` is a copy you downloaded, never the one inside the instance folder.",
 	"planned": {
-		"MEDIA_PATH": "/srv/dedalo/@@INSTANCE@@/dedalo/media",
+		"MEDIA_PATH": "@@DIR@@/media",
 		"DEDALO_BACKUP_DIR": "@@BACKUP_DIR@@/db",
 		"SERVER_UNIX_SOCKET": "/run/dedalo-@@INSTANCE@@/dedalo_ts.sock"
 	},
@@ -597,11 +609,12 @@ Installer: [Production › `host_selinux`](production.md#host_selinux-selinux-on
 
 Only on the RHEL family, and only when `getenforce` prints `Enforcing` or `Permissive`. Elsewhere, skip to the last command of this section.
 
-**The file contexts.** The web server reads the socket's directory and the web root; systemd reads the install folder's own subtrees, and the web server is denied them. Paths are written as regular expressions, so the install folder is written escaped, as `$E` (set with the variables). Add only the rules `sudo semanage fcontext -l -C` does not list yet:
+**The file contexts.** The web server reads the socket's directory, the published client and the media; systemd reads the install folder's own subtrees, and the web server is denied them. Paths are written as regular expressions, so the install folder is written escaped, as `$E` (set with the variables). Add only the rules `sudo semanage fcontext -l -C` does not list yet:
 
 ```shell
 sudo semanage fcontext -a -t httpd_var_run_t "/run/dedalo-$I(/.*)?"
 sudo semanage fcontext -a -t httpd_sys_content_t "/srv/dedalo/$I(/.*)?"
+sudo semanage fcontext -a -t httpd_sys_content_t "$ME(/.*)?"     # not when MEDIA is in /srv/dedalo/$I
 sudo semanage fcontext -a -t httpd_sys_content_t "/var/lib/dedalo-install/acme/$I(/.*)?"   # Let's Encrypt only
 sudo semanage fcontext -a -t var_lib_t "$E"                  # only if you CREATED the folder in host_identity
 sudo semanage fcontext -a -t var_lib_t "$E/dedalo(/.*)?"
@@ -611,18 +624,19 @@ sudo semanage fcontext -a -t var_lib_t "$E/backups(/.*)?"
 
 A backup directory outside the install folder gets its own `var_lib_t` rule, escaped the same way. The socket's rule uses the `/run` spelling. RHEL 10's policy maps `/var/run` onto `/run` (`/etc/selinux/targeted/contexts/files/file_contexts.subs_dist`), and `semanage` refuses a rule written on the `/var/run` side (`conflicts with equivalency rule '/var/run /run'`). systemd creates the socket's directory at every start, and the rule labels it then.
 
-**Relabel.** Root relabels the web root; the service user relabels its own folder (it owns it, whoever created it) and what is inside:
+**Relabel.** Root relabels the published client; the service user relabels its own folder (it owns it, whoever created it) and what is inside:
 
 ```shell
 sudo restorecon -RF "/srv/dedalo/$I"
 sudo restorecon -RF "/var/lib/dedalo-install/acme/$I"              # Let's Encrypt only
 $RU /usr/sbin/restorecon -F "$DIR"                                  # only if you created the folder in host_identity
 $RU /usr/sbin/restorecon -RF "$DIR/dedalo"
+$RU /usr/sbin/restorecon -RF "$MEDIA"
 $RU /usr/sbin/restorecon -RF "$DIR/private"
 $RU /usr/sbin/restorecon -RF "$DIR/backups"
 ```
 
-A folder you did not create, its parent and the account's other files (`~/.ssh`) are never relabelled.
+A folder you did not create, its parent and the account's other files (`~/.ssh`) are never relabelled, which is why the media does not go inside one ([the layout](#the-layout)): the second rule already labels `/srv/dedalo/$I/media`.
 
 **The policy module** gives the engine its own domain, `dedalo_engine_t`. The web server may connect to that domain's sockets and to no other service's. The module is shared by every instance on the host. When `semodule -l` already lists `dedalo_engine`, look at `/var/lib/dedalo-install/selinux/dedalo_engine.cil` first. If it is byte-equal to your render, it is already loaded. If its sha256 (`sha256sum`) is listed in `$SRC/deploy/selinux/shipped_digests.json`, it is an earlier release's module: replace it with yours, as the installer does (the module only ever gains rules, so every instance keeps what it had). If the file is missing or its sha256 is not listed, the module is someone else's: stop, and do not replace it. (A file in `/var/lib/dedalo-install/selinux/staged/` counts as that file when the main one is missing: a load the installer was killed after.) Otherwise, load it. The render is loaded from `staged/` and copied to `dedalo_engine.cil` only **after** the load succeeded: that file is the record of what is loaded, which `--refresh-units` reads, so it must never claim a load that failed.
 
@@ -639,7 +653,7 @@ sudo restorecon -F "/opt/dedalo/bun/$PIN/bun"
 
 No SELinux boolean is changed.
 
-**Verify:** `sudo semodule -l | grep dedalo_engine`; `stat -c %C "/opt/dedalo/bun/$PIN/bun"` contains `dedalo_engine_exec_t`; `sudo ls -Zd "/srv/dedalo/$I" "$DIR/dedalo" "$DIR/private"`.
+**Verify:** `sudo semodule -l | grep dedalo_engine`; `stat -c %C "/opt/dedalo/bun/$PIN/bun"` contains `dedalo_engine_exec_t`; `sudo ls -Zd "/srv/dedalo/$I" "$MEDIA" "$DIR/dedalo" "$DIR/private"`.
 
 **On every system**, the release's hand-over directory has served its purpose. Remove it:
 
@@ -843,7 +857,7 @@ If you skipped [`host_web_http`](#manual-host_web_http) (your institution's cert
 
 ```shell
 sudo install -d -o root -g root -m 0755 /etc/nginx/dedalo
-sudo /opt/dedalo/instances/$I/bin/dedalo-media-rules.sh --source "/srv/dedalo/$I/dedalo/media" --dest "/etc/nginx/dedalo/$I" --media-dir media
+sudo /opt/dedalo/instances/$I/bin/dedalo-media-rules.sh --source "$MEDIA" --dest "/etc/nginx/dedalo/$I" --media-dir media
 ```
 
 On nginx, one host-wide file includes the media map, whose variables are global to nginx. Write it only if no other instance on this host has written it already:
@@ -1022,8 +1036,8 @@ RemoteIPInternalProxy 127.0.0.1
 	RedirectMatch 302 "^/dedalo/?$" /dedalo/core/page/
 	RedirectMatch 302 "^/dedalo/core/?$" /dedalo/core/page/
 	RedirectMatch 302 "^/$" /dedalo/core/page/
-	Alias /dedalo/media /srv/dedalo/@@INSTANCE@@/dedalo/media
-	<Directory /srv/dedalo/@@INSTANCE@@/dedalo/media>
+	Alias /dedalo/media @@DIR@@/media
+	<Directory @@DIR@@/media>
 		AllowOverride None
 		Options -Indexes -ExecCGI -FollowSymLinks +SymLinksIfOwnerMatch
 		Require all granted
@@ -1122,8 +1136,6 @@ server {
 	ssl_protocols       TLSv1.2 TLSv1.3;
 	access_log @@LOG_DIR@@/dedalo-@@INSTANCE@@.access.log;
 	error_log  @@LOG_DIR@@/dedalo-@@INSTANCE@@.error.log;
-	# THE ROOT RULE: root + /dedalo/<media dir>/… == MEDIA_PATH/…
-	root /srv/dedalo/@@INSTANCE@@;
 	disable_symlinks if_not_owner;
 	# Request bodies (body_limits.ts): 9m everywhere = the engine's
 	# authenticated API JSON cap (SERVER_MAX_JSON_BODY_AUTH_BYTES) + headroom; an API
@@ -1460,7 +1472,7 @@ render <<'EOF' | sudo tee "/var/lib/dedalo-install/instances/$I.json" >/dev/null
 	"nginx_map_owner": @@NGINX_MAP_OWNER@@,
 	"catch_all": true,
 	"web_backend_port": @@BACKEND_PORT@@,
-	"media": "/srv/dedalo/@@INSTANCE@@/dedalo/media",
+	"media": "@@DIR@@/media",
 	"user": "@@USER@@",
 	"group": "@@GROUP@@",
 	"install_dir": "@@DIR@@",
@@ -1469,7 +1481,7 @@ render <<'EOF' | sudo tee "/var/lib/dedalo-install/instances/$I.json" >/dev/null
 EOF
 ```
 
-`"selinux_module"` is rendered from `$SELINUX_MODULE` (set with the variables): `true` whenever [`host_selinux`](#manual-host_selinux) applied on this host (the RHEL family, SELinux `Enforcing` or `Permissive`), whether you loaded the policy module or found it already loaded. The flag means *this instance uses the module*, and an installer `--abort` of another instance keeps the module only while a record says so. `"nginx_map_owner"` is rendered from `$MAP_OWNER`: `true` when [`host_web_site`](#manual-host_web_site) wrote `/etc/nginx/conf.d/dedalo-00-media-map.conf` for this instance, `false` when another instance had written it, and always `false` on Apache. In a shell other than the one that wrote the map, set `MAP_OWNER=true` by hand before rendering the record. Set `"catch_all": false` on Apache, if this instance uses other ports than 80 and 443, or if you skipped the catch-all because the file is not the installer's: the flag counts the instances that use the catch-all, and an `--abort` of another instance removes it only when no record says `true`. `"web_backend_port"` is rendered from `$BPORT`: on Apache, the port of this instance's own backend, set in [`host_web_site`](#manual-host_web_site), so that no other install takes it; `null` when it is unset (nginx). In a shell other than the one that chose it, set `BPORT` by hand first. `"media"` stays as printed: on this page `MEDIA_PATH` is always `/srv/dedalo/<i>/dedalo/media`.
+`"selinux_module"` is rendered from `$SELINUX_MODULE` (set with the variables): `true` whenever [`host_selinux`](#manual-host_selinux) applied on this host (the RHEL family, SELinux `Enforcing` or `Permissive`), whether you loaded the policy module or found it already loaded. The flag means *this instance uses the module*, and an installer `--abort` of another instance keeps the module only while a record says so. `"nginx_map_owner"` is rendered from `$MAP_OWNER`: `true` when [`host_web_site`](#manual-host_web_site) wrote `/etc/nginx/conf.d/dedalo-00-media-map.conf` for this instance, `false` when another instance had written it, and always `false` on Apache. In a shell other than the one that wrote the map, set `MAP_OWNER=true` by hand before rendering the record. Set `"catch_all": false` on Apache, if this instance uses other ports than 80 and 443, or if you skipped the catch-all because the file is not the installer's: the flag counts the instances that use the catch-all, and an `--abort` of another instance removes it only when no record says `true`. `"web_backend_port"` is rendered from `$BPORT`: on Apache, the port of this instance's own backend, set in [`host_web_site`](#manual-host_web_site), so that no other install takes it; `null` when it is unset (nginx). In a shell other than the one that chose it, set `BPORT` by hand first. `"media"` is your `$MEDIA`: change the printed path when you set another one.
 
 The record also lets the installer judge this instance's units when it upgrades a shared template for another instance on the host: there is no install record to re-render from, so it compares the drop-ins and the manifest of [`host_units`](#manual-host_units) with what this page writes for the user, group and folders in the record, the runtime its server drop-in's `ExecStart` names and the `DEDALO_PROXY_BODY_LIMITS` record that drop-in carries. Keep them as printed. The record's `bun_pin` is what an `--abort` of another instance counts before it removes a shared runtime: if you move this instance to another Bun pin, update `bun_pin` too. When a later release changes them, the installer keeps the earlier template and names the files to rewrite from that release's page; rewrite them, run `sudo systemctl daemon-reload`, and the next re-render of any instance upgrades the template ([Several instances › Re-rendering the units](multi_instance.md#re-rendering-the-units)).
 
@@ -1488,7 +1500,7 @@ A v6 installation [migrated to v7](migrating_from_v6.md) is never an installer i
 
 - **[`host_identity`](#manual-host_identity).** On an in-place upgrade, the v6 service user and its home already exist. Use that account as it is, and give it a group of its own ([Phase E › Give the adopted user its own group](migrating_from_v6.md#82-give-the-adopted-user-its-own-group)). Choose an install folder that it owns.
 - **[`host_engine`](#manual-host_engine)** is not run. The migration restores the database into the empty one from [`host_database`](#manual-host_database), and its Phase C writes `.env`. Phase D verifies the result.
-- **The units onwards** ([`host_units`](#manual-host_units) to [`host_backup_verify`](#manual-host_backup_verify)) come after Phase D, as [Phase E](migrating_from_v6.md#8-phase-e-run-it-as-a-service). `SERVER_UNIX_SOCKET` in `.env` must be `/run/dedalo-<i>/dedalo_ts.sock`, and `MEDIA_PATH` must be `/srv/dedalo/<i>/dedalo/media`: copy the carried-over media tree there (or mount its volume there) and set that path in Phase C. Every file and rule on this page names that path — the site's web root, the SELinux label, the media rules and the public probe — so a media tree anywhere else would be served by none of them.
+- **The units onwards** ([`host_units`](#manual-host_units) to [`host_backup_verify`](#manual-host_backup_verify)) come after Phase D, as [Phase E](migrating_from_v6.md#8-phase-e-run-it-as-a-service). `SERVER_UNIX_SOCKET` in `.env` must be `/run/dedalo-<i>/dedalo_ts.sock`, and `MEDIA_PATH` must be the page's `$MEDIA`: `$DIR/media`, where the carried-over media usually already is, or its own path when it is elsewhere (see [the layout](#the-layout)). Set it in Phase C. Every file and rule on this page names that path — the site, the SELinux label, the media rules and the public probe.
 
 ## Several instances by hand {#several-instances-by-hand}
 

@@ -4,7 +4,7 @@
  * A production instance's server unit runs `ProtectSystem=strict`: the whole
  * file system is read-only to the engine except the roots its drop-in lists in
  * `ReadWritePaths=` (src/core/install/host/systemd/render.ts writableRoots —
- * the install folder, the backup dir, the web root and the published client,
+ * the install folder, the backup dir, the media, the published client,
  * the socket dirs, the temp dirs). The installer writes that same list as a JSON
  * manifest beside the drop-in and names it in DEDALO_WRITABLE_ROOTS_MANIFEST.
  *

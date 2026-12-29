@@ -3,7 +3,7 @@
  * 4, 2026-10-12; enforcing or permissive — a no-op elsewhere):
  *
  *  - file contexts, every spec DERIVED FROM THE ANSWERS (the socket's dir, the
- *    web root of MEDIA_PATH, the install folder — any path, regex-escaped):
+ *    media, the install folder — any path, regex-escaped):
  *      <socket dir>(/.*)?               httpd_var_run_t   (the socket — in the
  *                                       spelling THIS host's policy accepts:
  *                                       its file_contexts.subs_dist/.subs
@@ -12,9 +12,10 @@
  *                                       `/var/run /run` on EL 10, so
  *                                       /run/dedalo-<i>; `semanage fcontext -a`
  *                                       refuses the other side: campaign 3 C3-3)
- *      /srv/dedalo/<i>(/.*)? and the    httpd_sys_content_t (media + the
- *      web root of MEDIA_PATH           published client — never the code tree,
- *                                       which an update replaces unlabelled: B13)
+ *      /srv/dedalo/<i>(/.*)? and        httpd_sys_content_t (the published
+ *      MEDIA_PATH(/.*)?                 client + media — never the code tree,
+ *                                       which an update replaces unlabelled: B13;
+ *                                       so client_source `code` is refused here)
  *      /var/lib/dedalo-install/acme/<i>(/.*)?  httpd_sys_content_t (the HTTP-01
  *                                       challenge root — var_lib_t is denied: B13)
  *      /opt/dedalo/instances/<i>/tls(/.*)?  cert_t (local_ca: the certificate
@@ -70,18 +71,30 @@ import type {
 } from '../contract.ts';
 import { executeCommands } from '../execute.ts';
 import { type HostFs, isInside, sha256Text } from '../fs.ts';
+import { usesSrv } from '../layout.ts';
 import { binaryOf } from '../os_support.ts';
 import { hostRefuse } from '../refuse.ts';
 import { otherEntries, updateEntry } from '../registry.ts';
 import { sourceText } from '../source.ts';
 import { readDigestLedger } from '../systemd/shipped_digests.ts';
 import { exec, probe, probeText, ran, remember, verdictOf } from './common.ts';
-import { identityOf } from './identity.ts';
+import { between, identityOf } from './identity.ts';
 import { withHostTemplateLock } from './release_provenance.ts';
 
 /** The engine runtime's file type and the domain systemd starts it into (the module's). */
 export const ENGINE_EXEC_TYPE = 'dedalo_engine_exec_t';
 export const ENGINE_DOMAIN = 'dedalo_engine_t';
+
+/**
+ * The types the web server (httpd_t) may not search without a boolean: a user's home, and a
+ * new filesystem nobody labelled. The installer never relabels a directory it did not make.
+ */
+export const UNSEARCHABLE_TYPES: readonly string[] = Object.freeze([
+	'user_home_dir_t',
+	'user_home_t',
+	'admin_home_t',
+	'unlabeled_t',
+]);
 
 /** Does SELinux apply here (RHEL family, enforcing or permissive)? */
 export function selinuxApplies(ctx: HostPlanCtx): boolean {
@@ -153,13 +166,32 @@ function treeRule(path: string, type: string, extra: Partial<FcontextRule> = {})
 	return { spec: `${fcontextEscape(path)}(/.*)?`, type, path, ...extra };
 }
 
-/** The web content: /srv/dedalo/<i>, and MEDIA_PATH's web root when it lies elsewhere. */
+/** MEDIA_PATH, when /srv/dedalo/<i>'s own rule does not cover it, and the folders down to it. */
+function mediaRules(ctx: HostPlanCtx): FcontextRule[] {
+	const { paths } = ctx;
+	if (isInside(paths.srv, paths.media)) return [];
+	const inside = isInside(paths.instanceDir, paths.media);
+	const byUser = inside || identityOf(ctx).mediaBy === 'user' ? { byUser: true as const } : {};
+	// Folders between the install folder and a deeper media directory: passed through.
+	const passed = inside ? between(paths.instanceDir, paths.media) : [];
+	return [
+		...passed.map((path) => ({
+			spec: fcontextEscape(path),
+			type: 'httpd_sys_content_t',
+			path,
+			single: true as const,
+			byUser: true as const,
+		})),
+		treeRule(paths.media, 'httpd_sys_content_t', byUser),
+	];
+}
+
+/** The web content: /srv/dedalo/<i> when used, the media, the ACME challenges, the certificate. */
 function webRules(ctx: HostPlanCtx): FcontextRule[] {
 	const { paths } = ctx;
-	const outside = !isInside(paths.srv, paths.webRoot);
 	return [
-		treeRule(paths.srv, 'httpd_sys_content_t'),
-		...(outside ? [treeRule(paths.webRoot, 'httpd_sys_content_t')] : []),
+		...(usesSrv(paths) ? [treeRule(paths.srv, 'httpd_sys_content_t')] : []),
+		...mediaRules(ctx),
 		...(ctx.answers.tls_mode === 'letsencrypt'
 			? [treeRule(paths.acmeDir, 'httpd_sys_content_t')]
 			: []),

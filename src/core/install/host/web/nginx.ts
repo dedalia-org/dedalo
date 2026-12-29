@@ -5,8 +5,9 @@
  * `zone=dedalo_<i>_api_ip`, `dedalo-<i>.*.log`), so two instances on one host
  * never share a name.
  *
- *  - THE ROOT RULE: `root` is MEDIA_PATH minus `/dedalo/<dir>` (layout.ts
- *    webRootOf); the plan refuses a MEDIA_PATH that has no such root.
+ *  - NO `root`: the media rules carry `alias <MEDIA_PATH>/;` (protection.ts
+ *    buildNginxConf) and the client location its own alias, so MEDIA_PATH is any
+ *    path and nothing beside it is ever inside a served directory.
  *  - BOTH media includes, always — of ROOT-OWNED, VALIDATED COPIES under
  *    /etc/nginx/dedalo/<i>/ (deploy/dedalo-media-rules.sh), NEVER the engine's
  *    generated files in MEDIA_PATH: nginx's master parses every include as
@@ -22,7 +23,8 @@
  *    nginx container, the engine's files in the read-only media volume
  *    (stack/files.ts — campaign 3 C3-2).
  *  - The client is served from the engine's PUBLISHED copy
- *    (DEDALO_CLIENT_PUBLISH_DIR — the version of the code that runs).
+ *    (DEDALO_CLIENT_PUBLISH_DIR — the version of the code that runs), or from the
+ *    code's own client/ when the operator chose client_source `code`.
  *  - `http2 on;` (nginx >= 1.25.1 — the System check refuses an older one),
  *    `server_tokens off` (L76), the security headers in every location that
  *    sets its own (L5/L55).
@@ -227,11 +229,11 @@ function engineLocations(name: string, limits: ProxyBodyLimits, mediaDir: string
 	];
 }
 
-/** The client tree (the engine's published copy). */
+/** The client tree (layout.ts clientRoot: the engine's published copy, or the code's own). */
 function clientLocation(input: SiteInput): string[] {
 	return [
 		'\tlocation /dedalo/ {',
-		`\t\talias ${input.paths.clientPublish}/dedalo/;`,
+		`\t\talias ${input.paths.clientRoot}/;`,
 		'\t\tetag on;',
 		...headerLines('\t\t'),
 		'\t\tadd_header Cache-Control "no-cache";',
@@ -285,7 +287,7 @@ function mediaLines(input: SiteInput): string[] {
 	}
 	return [
 		'\t# MEDIA ACCESS CONTROL IS OFF (media_access_mode false): every media file is public.',
-		`\tlocation /dedalo/${input.paths.mediaDir}/ { open_file_cache off; }`,
+		`\tlocation ^~ /dedalo/${input.paths.mediaDir}/ { alias ${input.paths.media}/; open_file_cache off; }`,
 	];
 }
 
@@ -309,8 +311,6 @@ function httpsServer(input: SiteInput, cert: { fullchain: string; key: string })
 		'\tssl_protocols       TLSv1.2 TLSv1.3;',
 		`\taccess_log ${logs.access};`,
 		`\terror_log  ${logs.error};`,
-		'\t# THE ROOT RULE: root + /dedalo/<media dir>/… == MEDIA_PATH/…',
-		`\troot ${paths.webRoot};`,
 		`\t${NGINX_SYMLINK_POLICY}`,
 		...nginxUploadSplitLines('\t', proxyBodyLimits(input.bodyCaps)),
 		...headerLines('\t'),

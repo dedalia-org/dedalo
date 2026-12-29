@@ -15,10 +15,8 @@
 # rules. No per-record and no per-project checks — anyone who can reach this
 # server reads every media file. TLS protects it in transit; it does not gate it.
 #
-# THE ROOT RULE: the media location carries no root/alias of its own, so the
-# server `root` MUST satisfy
-#     <root> + /dedalo/<DEDALO_MEDIA_DIR>/…  ==  MEDIA_PATH/…
-# With MEDIA_PATH=/srv/dedalo/media and media dir 'media', that is `root /srv;`.
+# WHERE THE MEDIA URL LEADS: the media location carries `alias /srv/dedalo/media/;`
+# (the media volume), so no server `root` is needed.
 
 # ---------------------------------------------------------------------------
 # REQUEST-RATE CEILING ON THE API DOOR (audit 2026-08-26 SEC-21).
@@ -135,8 +133,6 @@ server {
 	ssl_session_cache   shared:SSL:10m;
 	ssl_session_timeout 1d;
 
-	# See THE ROOT RULE above.
-	root /srv;
 	# The engine user writes the media volume: a link it plants to a file it does
 	# not own (another tree's media, this container's TLS key) is refused, while the
 	# client volume's own release link still resolves (RCX-085, RCY-187). Same line
@@ -197,6 +193,8 @@ server {
 	# php handler) can take a media request away from this gate. Regex locations
 	# NESTED here are still evaluated, in order — the hardening, then Rule B.
 	location ^~ /dedalo/media/ {
+		# The files, from MEDIA_PATH itself: the site needs no `root` that ends at it.
+		alias "/srv/dedalo/media/";
 		# 0. The marker store itself is never served. `^~` beats every regex below.
 		location ^~ /dedalo/media/.publication/ { deny all; return 404; }
 

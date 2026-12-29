@@ -42,7 +42,7 @@
  *      test/unit/media_rules_copy_native.test.ts (root renders the copy itself).
  *  (d) TWO INSTANCES SHARE NO NGINX NAME (upstream, rate-limit zone, log files),
  *      every nginx `location` that sets its own add_header carries the whole
- *      security set (L5/L55), `server_tokens off` (L76), and THE ROOT RULE: for
+ *      security set (L5/L55), `server_tokens off` (L76), and THE MEDIA URL: for
  *      every MEDIA_PATH the plan ACCEPTS, the URL the engine builds
  *      (`/dedalo/<DEDALO_MEDIA_DIR>/…`, default `media`) resolves to MEDIA_PATH
  *      through nginx's `root` and through Apache's media Alias.
@@ -112,7 +112,7 @@ import {
 import { DEFAULT_BODY_CAPS } from '../../src/core/install/host/web/body_limits.ts';
 import { CATCH_ALL_STAMP, catchAllPath } from '../../src/core/install/host/web/catch_all.ts';
 import { nginxSites } from '../../src/core/install/host/web/clash.ts';
-import { NGINX_SYMLINK_POLICY } from '../../src/core/install/host/web/nginx.ts';
+import { NGINX_SYMLINK_POLICY, renderNginxSite } from '../../src/core/install/host/web/nginx.ts';
 import { PROXY_SITE_HEADERS } from '../../src/core/install/host/web/site.ts';
 import { backupDbDir, buildInstallPlan } from '../../src/core/install/install_plan.ts';
 import {
@@ -177,6 +177,8 @@ const LAYOUTS: readonly { name: string; extra: Record<string, unknown> }[] = Obj
 			service_group: 'drillgrp',
 		},
 	},
+	// Outside the install folder: a root of its own, or the engine could not write it.
+	{ name: 'media on its own volume', extra: { media_path: '/mnt/volume/media' } },
 ]);
 
 // ── (a) the effective units ──────────────────────────────────────────────────
@@ -231,7 +233,7 @@ describe('the effective units (template + drop-in, as systemd merges them) (a)',
 			expect(ctx.paths.bun.startsWith('/opt/dedalo/bun/')).toBe(true);
 			const env = unitEnvironment(server);
 			expect(env.get('DEDALO_SUPERVISED')).toBe('true');
-			expect(env.get('DEDALO_CLIENT_PUBLISH_DIR')).toBe(ctx.paths.clientPublish);
+			expect(env.get('DEDALO_CLIENT_PUBLISH_DIR')).toBe(ctx.paths.clientPublish ?? 'unset');
 			expect(server.get('Unit.After')?.[0]).toContain(row.pgService);
 		});
 
@@ -618,14 +620,24 @@ describe('the site files (d)', () => {
 
 	const MEDIA_DIR = String(CONFIG_CATALOG.DEDALO_MEDIA_DIR?.default ?? '');
 
-	test('THE ROOT RULE, for every MEDIA_PATH the plan accepts: the engine URL resolves to MEDIA_PATH (nginx root, Apache Alias)', () => {
+	test('THE MEDIA URL, for every MEDIA_PATH the plan accepts: it resolves to MEDIA_PATH (nginx alias, Apache Alias), and the site has no root of its own', () => {
 		expect(MEDIA_DIR).toBe('media');
 		const candidates = [
 			'',
 			'/data/demo/dedalo/media',
 			'/srv/museo/web/dedalo/media',
-			'/data/demo/dedalo/files',
+			'/home/ded_demo/media',
+			'/mnt/volume/media',
 			'/srv/dedalo/demo/media',
+			'/srv/dedalo/demo/dedalo/media',
+			'/data/demo/dedalo/files',
+			'/home/ded_demo/dedalo/media',
+			'/home/ded_demo/private/media',
+			'/home/ded_demo/backups/media',
+			'/srv/dedalo/demo/client/media',
+			'/srv/dedalo/other/media',
+			'/etc/media',
+			'/home/ded_demo/x/../private/media',
 		];
 		let accepted = 0;
 		for (const media of candidates) {
@@ -635,7 +647,6 @@ describe('the site files (d)', () => {
 				{ rootPassword: ROOT_PASSWORD, requireRootPassword: true },
 			);
 			if (plan.errors.length > 0) {
-				expect(plan.errors.length, media).toBe(1);
 				expect(plan.errors[0], media).toStartWith(`media_path '${media}'`);
 				continue;
 			}
@@ -647,21 +658,54 @@ describe('the site files (d)', () => {
 				// Apache: the instance's own backend serves the files (owner ruling E4)
 				const text =
 					web === 'nginx'
-						? siteText(ctx, certificatePaths(ctx))
+						? // the media mapped by the site itself (the gated one includes root's copy, whose
+							// alias web_site_gate_drill serves on a real nginx)
+							renderNginxSite({
+								...siteInputOf(ctx, certificatePaths(ctx)),
+								mediaRules: null,
+							})
 						: (backendWrites(ctx, siteInputOf(ctx, certificatePaths(ctx)))[0]?.content ?? '');
-				// nginx: the HTTPS server's root (the last `root` — the first is the ACME root).
-				const root = [...text.matchAll(/^\s*root (\S+);$/gm)].at(-1)?.[1];
+				// no root but the ACME challenge's: no folder beside the media has an address
+				expect([...text.matchAll(/^\s*root (\S+);$/gm)].map((match) => match[1])).toEqual(
+					web === 'nginx' ? [ctx.paths.acmeDir] : [],
+				);
+				const nginxAlias = nginxLocations(text)
+					.find((block) => block.header.includes(`/dedalo/${MEDIA_DIR}/`))
+					?.directives.map((line) => /\balias "?([^";]+)"?;/.exec(line)?.[1])
+					.find((target) => target !== undefined);
 				const alias = /^\s*Alias \/dedalo\/(\S+) (\S+)$/m.exec(text);
 				const resolved =
 					web === 'nginx'
-						? `${root}${url}`
+						? url.replace(`/dedalo/${MEDIA_DIR}/`, nginxAlias ?? 'no alias: ')
 						: alias?.[1] === MEDIA_DIR
 							? url.replace(`/dedalo/${MEDIA_DIR}`, alias[2] as string)
 							: `no Alias for /dedalo/${MEDIA_DIR}`;
 				expect(resolved, `${web} ${media || '(default)'}`).toBe(file);
 			}
 		}
-		expect(accepted).toBeGreaterThanOrEqual(3);
+		expect(accepted).toBe(7);
+	});
+
+	test('client_source: `published` serves the copy; `code` serves the code folder, publishes nothing and makes no /srv/dedalo', () => {
+		for (const web of ['nginx', 'apache'] as const) {
+			for (const source of ['published', 'code'] as const) {
+				const ctx = productionPlanCtx({ ...NGINX_LE, web }, REPO_ROOT, { client_source: source });
+				const code = source === 'code';
+				const root = code
+					? `${ctx.paths.instanceDir}/dedalo/client/dedalo`
+					: `${ctx.paths.srv}/client/dedalo`;
+				const text =
+					web === 'nginx'
+						? siteText(ctx, certificatePaths(ctx))
+						: (backendWrites(ctx, siteInputOf(ctx, certificatePaths(ctx)))[0]?.content ?? '');
+				expect(text, `${web} ${source}`).toContain(
+					web === 'nginx' ? `alias ${root}/;` : `Alias /dedalo ${root}\n`,
+				);
+				const env = unitEnvironment(effective(ctx, 'dedalo-ts@.service'));
+				expect(env.has('DEDALO_CLIENT_PUBLISH_DIR'), `${web} ${source}`).toBe(!code);
+				expect(writableRoots(ctx.paths, ctx.answers).includes(ctx.paths.srv)).toBe(!code);
+			}
+		}
 	});
 });
 
@@ -807,7 +851,7 @@ describe('the writable roots: ReadWritePaths= covers every answered path; the ma
 					paths.codeBackupRoot,
 					paths.backupDir,
 					paths.media,
-					paths.clientPublish,
+					...(paths.clientPublish === null ? [] : [paths.clientPublish]),
 					paths.socketDir,
 					pgSocket,
 					'/tmp',

@@ -207,8 +207,11 @@ export const TRIAL_NGINX_CONFS: readonly string[] = Object.freeze([
 	join(import.meta.dir, '..', 'deploy', 'nginx.simple-tls.conf.tpl'),
 ]);
 
-/** The trial's media dir (its root rule: `root /srv;` + `/dedalo/media/` = MEDIA_PATH). */
+/** The trial's media dir (the last segment of MEDIA_PATH and of the URL). */
 const TRIAL_MEDIA_DIR = 'media';
+
+/** The trial's media root (the `media` volume's mount in its nginx container). */
+const TRIAL_MEDIA_ROOT = '/srv/dedalo/media';
 
 /** The trial region markers: `map` at http scope, `rules` inside the server. */
 function trialMarkers(region: 'map' | 'rules'): { begin: string; end: string; indent: string } {
@@ -232,6 +235,7 @@ function trialFilled(name: string): string {
 	out = swap(out, '@TYPEFOLDERS@', typeFolderAlternation());
 	out = swap(out, '@PREFIX@', `${pcreLiteral(TRIAL_MEDIA_DIR)}/${pcreLiteral(folder)}`);
 	out = swap(out, '@MEDIADIR@', TRIAL_MEDIA_DIR);
+	out = swap(out, '@ROOT@', TRIAL_MEDIA_ROOT);
 	const left = /@[A-Z]+@/.exec(out);
 	if (left !== null) throw new Error(`media_rules_templates: ${name} keeps the hole ${left[0]}`);
 	return out;

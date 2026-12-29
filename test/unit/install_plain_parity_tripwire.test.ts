@@ -473,7 +473,7 @@ describe('a probe verdict holds only for the answers it tested (g)', () => {
 		// Phase 4: a created production database is owned by the instance's PEER role.
 		expect(tested('db').at(-1)?.db_username).toBe('ded_ribera');
 		expect(tested('media').at(-1)?.media_path).toBe(final.answers.media_path);
-		expect(final.answers.media_path).toBe('/srv/dedalo/ribera/dedalo/media');
+		expect(final.answers.media_path).toBe('/home/ded_ribera/media');
 		// Anti-vacuity: the first checks DID run over the old names.
 		expect(tested('db')[0]?.db_database).toBe('dedalo_murillo');
 	});

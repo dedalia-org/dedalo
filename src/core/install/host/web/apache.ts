@@ -199,9 +199,9 @@ function mediaLines(input: SiteInput): string[] {
 	];
 }
 
-/** The client tree (the engine's published copy). */
+/** The client tree (layout.ts clientRoot: the engine's published copy, or the code's own). */
 function clientLines(input: SiteInput): string[] {
-	const client = `${input.paths.clientPublish}/dedalo`;
+	const client = input.paths.clientRoot;
 	return [
 		`\tAlias /dedalo ${client}`,
 		`\t<Directory ${client}>`,

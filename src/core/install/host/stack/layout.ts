@@ -83,7 +83,6 @@ export const VERSION_LABEL = 'org.opencontainers.image.version';
 export const CONTAINER = Object.freeze({
 	socket: '/run/dedalo/dedalo_ts.sock',
 	media: '/srv/dedalo/media',
-	webRoot: '/srv',
 	mediaDir: 'media',
 	/** Where nginx mounts the engine's published client volume. */
 	client: '/opt/dedalo/master_dedalo/client',

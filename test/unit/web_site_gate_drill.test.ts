@@ -344,7 +344,10 @@ function siteInput(
 				map: join(rulesDir, 'media_protection_map.conf'),
 			};
 	return {
-		paths: { ...instancePaths(answers, '1.4.5', 'ded_zzgate'), clientPublish: publish },
+		paths: {
+			...instancePaths(answers, '1.4.5', 'ded_zzgate'),
+			clientRoot: join(publish, 'dedalo'),
+		},
 		answers,
 		stamp: dropinStamp('zzgate', `sha256:${'ab'.repeat(32)}`),
 		cert: certificate(root),
@@ -620,7 +623,7 @@ function trialSwap(text: string, from: string, to: string): string {
 
 /**
  * The SHIPPED trial conf on a real nginx (RCZ-154) — only its addresses moved to the
- * scratch: the port, the media root (`root /srv;`), the engine socket. Its media trees:
+ * scratch: the port, the media root (the rules' `alias`), the engine socket. Its media trees:
  * an uploader's SVG, the server-generated envelope, a planted HTML document.
  */
 async function withTrialNginx(legs: (port: number) => Promise<void>): Promise<void> {
@@ -637,7 +640,7 @@ async function withTrialNginx(legs: (port: number) => Promise<void>): Promise<vo
 	let site = readFileSync(TRIAL_CONF, 'utf8');
 	site = trialSwap(site, '\tlisten 80;\n', `\tlisten 127.0.0.1:${port};\n`);
 	site = trialSwap(site, '\tlisten [::]:80;\n', '');
-	site = trialSwap(site, '\troot /srv;\n', `\troot ${root}/srv;\n`);
+	site = trialSwap(site, 'alias "/srv/dedalo/media/";', `alias "${media}/";`);
 	site = trialSwap(
 		site,
 		'server unix:/run/dedalo/dedalo_ts.sock;',

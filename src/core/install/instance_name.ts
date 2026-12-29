@@ -43,7 +43,7 @@ export const RESERVED_INSTANCE_NAMESPACES: readonly ReservedNamespace[] = Object
 		names: ['backup', 'egress', 'sites'],
 	},
 	{
-		// The web root: the hand and container layouts' media/client dirs, and the
+		// The served tree: the hand and container layouts' media/client dirs, and the
 		// documented homes of the code files, backups, private state, ontology IO, GeoIP.
 		entry: '/srv/dedalo/<i>',
 		names: ['backups', 'client', 'code', 'geoip', 'media', 'ontology', 'private'],

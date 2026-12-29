@@ -49,6 +49,9 @@ If `.bun-version` changed, install that Bun version first. Rebuild the test data
 
 ### A host set up by hand
 
+!!! warning "The nginx site no longer has a `root` line"
+    The media rules now name the media directory themselves. Refresh root's copy of the rules first (step 2 below), and only then take the new `deploy/nginx.conf` or remove `root` from your own site: a site without `root` and an old copy answers `404` for every media file. The old site with the new copy works.
+
 A host [installed by hand](manual_install.md) — a migrated installation too — can use the code update panel, as long as its service user owns the **instance directory**, the directory that holds the code ([The layout](manual_install.md#the-layout)): the update renames the code tree inside it. When it does not, the panel refuses before it downloads anything (*the service user cannot write the instance directory*).
 
 !!! warning "A host set up by hand before 2026-10-12"

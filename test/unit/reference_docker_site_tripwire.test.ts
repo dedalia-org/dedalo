@@ -66,7 +66,7 @@ function readsOf(site: string): [string, string][] {
 	for (const raw of site.split('\n')) {
 		const line = raw.replace(/#.*$/, '').trim();
 		const match =
-			/^(include|ssl_certificate|ssl_certificate_key|ssl_trusted_certificate|root|alias)\s+(\/[^;\s]*)\s*;/.exec(
+			/^(include|ssl_certificate|ssl_certificate_key|ssl_trusted_certificate|root|alias)\s+"?(\/[^;\s"]*)"?\s*;/.exec(
 				line,
 			);
 		if (match) out.push([match[1] as string, match[2] as string]);

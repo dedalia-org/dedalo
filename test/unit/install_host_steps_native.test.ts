@@ -793,7 +793,7 @@ describe('abort undoes only what this install created (e)', () => {
 			log.filter((line) => line.startsWith(`${dying} --abort --confirm-database ${DB}`)).length,
 		).toBe(1);
 		for (const dir of [
-			`/srv/dedalo/${INSTANCE}/dedalo/media`,
+			`/home/ded_${INSTANCE}/media`,
 			`/home/ded_${INSTANCE}/private`,
 			`/opt/dedalo/instances/${INSTANCE}/bin`,
 		])
@@ -1116,10 +1116,10 @@ describe('refusals, each before anything changes (f)', () => {
 			sentence: `/srv/dedalo/${INSTANCE} already exists`,
 		},
 		{
-			name: 'a media path whose web root is a foreign directory (/var/www)',
+			name: 'a media path that is an existing directory (someone else’s files)',
 			extra: { media_path: '/var/www/dedalo/media' },
-			options: { files: new Map([['/var/www/html/index.html', 'the default site\n']]) },
-			sentence: '/var/www already exists',
+			options: { files: new Map([['/var/www/dedalo/media/logo.png', 'a site of its own\n']]) },
+			sentence: '/var/www/dedalo/media already exists',
 		},
 	];
 
@@ -1470,7 +1470,7 @@ describe('the public address is polled while the reload settles (review)', () =>
 		const log = loggedCommands(host.root);
 		expect(log.filter((line) => line === PUBLIC_HEALTH).length).toBeGreaterThan(3);
 		// The probe file: written and removed by the instance user, never by root through a path.
-		const probe = `/srv/dedalo/${INSTANCE}/dedalo/media/image/thumb/dd_install_probe_dd0_0.jpg`;
+		const probe = `/home/ded_${INSTANCE}/media/image/thumb/dd_install_probe_dd0_0.jpg`;
 		expect(log).toContain(
 			`/usr/sbin/runuser -u ded_${INSTANCE} -g ded_${INSTANCE} -- /usr/bin/install -D -m 0640 /dev/null ${probe}`,
 		);
@@ -3027,7 +3027,7 @@ describe('the service user is never removed while it still owns something (C3-9)
 		expect(pruned(cleanLog)).toBeGreaterThan(-1);
 		expect(userdel).toBeGreaterThan(pruned(cleanLog));
 		// A file of the user remains: the user is KEPT, and the sentence names the file.
-		const left = `/srv/dedalo/${INSTANCE}/dedalo/media/image/original/x.jpg`;
+		const left = `/home/ded_${INSTANCE}/media/image/original/x.jpg`;
 		const kept = await freshOn(UBUNTU_NGINX_LE, { responses: engineFails() });
 		// The file the engine child left in its media tree (the tree is not empty: it stays).
 		mkdirSync(dirname(join(kept.host.root, left)), { recursive: true });
@@ -3035,7 +3035,7 @@ describe('the service user is never removed while it still owns something (C3-9)
 		replaceResponses(kept.host, UBUNTU_NGINX_LE, [
 			...engineFails(),
 			{
-				match: `/usr/bin/find /home/ded_${INSTANCE} /srv/dedalo/${INSTANCE}`,
+				match: `/usr/bin/find /home/ded_${INSTANCE} /home/ded_${INSTANCE}/media`,
 				stdout: `${left}\n`,
 			},
 		]);
@@ -3047,6 +3047,56 @@ describe('the service user is never removed while it still owns something (C3-9)
 		expect(aborted.transcript.lines.join('\n')).toContain(
 			`user ded_${INSTANCE} KEPT: it still owns ${left}`,
 		);
+		// The media is never the install's to delete, inside the folder too: every other entry
+		// goes, the media tree is only pruned of its empty directories.
+		const undone = loggedCommands(kept.host.root);
+		const removed = undone.filter((line) => /\/usr\/bin\/rm -rf .*\/home\//.test(line));
+		expect(removed.some((line) => line.includes(`/home/ded_${INSTANCE}/private`))).toBe(true);
+		expect(
+			removed.filter((line) =>
+				line
+					.split(' ')
+					.some(
+						(word) =>
+							word === `/home/ded_${INSTANCE}` || word.startsWith(`/home/ded_${INSTANCE}/media`),
+					),
+			),
+		).toEqual([]);
+		expect(undone).toContain(
+			`${asService()} /usr/bin/find /home/ded_${INSTANCE}/media -mindepth 1 -depth -type d -empty -delete`,
+		);
+		expect(statSync(join(kept.host.root, left)).size).toBeGreaterThan(0);
+	});
+
+	test('media deeper in the install folder: the folder that holds it is never removed; media on its own volume is pruned too', async () => {
+		const home = `/home/ded_${INSTANCE}`;
+		const deep = await freshOn(
+			UBUNTU_NGINX_LE,
+			{ responses: engineFails() },
+			{ media_path: `${home}/data/media` },
+		);
+		const left = join(deep.host.root, home, 'data/media/original.jpg');
+		mkdirSync(dirname(left), { recursive: true });
+		writeFileSync(left, 'a heritage image\n');
+		await runHost(deep.host, laterRequest('abort', deep.plan, DB));
+		const removals = loggedCommands(deep.host.root).filter((line) => line.includes('/bin/rm -rf'));
+		expect(removals.some((line) => line.includes(`${home}/private`))).toBe(true);
+		const words = removals.flatMap((line) => line.split(' '));
+		expect(words.filter((word) => `${home}/data/media/`.startsWith(`${word}/`))).toEqual([]);
+		expect(statSync(left).size).toBeGreaterThan(0);
+
+		const volume = await freshOn(
+			UBUNTU_NGINX_LE,
+			{ responses: engineFails() },
+			{ media_path: '/mnt/volume/media' },
+		);
+		await runHost(volume.host, laterRequest('abort', volume.plan, DB));
+		const log = loggedCommands(volume.host.root);
+		const prune = log.indexOf(
+			`${asService()} /usr/bin/find /mnt/volume/media -mindepth 1 -depth -type d -empty -delete`,
+		);
+		expect(prune).toBeGreaterThan(-1);
+		expect(log.indexOf(`/usr/sbin/userdel ded_${INSTANCE}`)).toBeGreaterThan(prune);
 	});
 });
 
@@ -3959,10 +4009,7 @@ describe('review C7a: host_web_site — web lock, map ownership, rule-copy resto
 		expect(outcome.result).toBe('complete');
 		expect(
 			existsSync(
-				join(
-					host.root,
-					`/srv/dedalo/${INSTANCE}/dedalo/media/dedalo_media_protection_map.nginx.conf`,
-				),
+				join(host.root, `/home/ded_${INSTANCE}/media/dedalo_media_protection_map.nginx.conf`),
 			),
 		).toBe(false);
 		expect(existsSync(join(host.root, NGINX_MAP_INCLUDE))).toBe(false);

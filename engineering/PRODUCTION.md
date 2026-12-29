@@ -136,7 +136,7 @@ measured syscall set). Gate: `install_host_render_tripwire` (h).
 2026-11-13).** Both engine units carry it; what stays writable is OPENED by
 `ReadWritePaths=`: the instance drop-in lists the roots DERIVED from the install
 answers (`host/systemd/render.ts writableRoots` — the install folder, the backup
-dir, the web root under `/srv/dedalo/<i>` with the media and the published client,
+dir, the media, `/srv/dedalo/<i>` with the published client when there is one,
 the socket dir, the PostgreSQL socket dir, `/tmp`, `/var/tmp`; a root under another
 is dropped), one quoted assignment per root (L8); the single-instance
 `deploy/dedalo-ts.service` carries the same list with its placeholders. The installer

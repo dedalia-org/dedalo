@@ -12,9 +12,9 @@
  * It is judged instead by its BYTES: its server drop-in's first line is the
  * page's stamp (`# dedalo-install <i> manual`), and what THIS release's page
  * writes for it is rebuilt the way the page builds it: the installer's own
- * render over the page's `@@NAME@@` placeholders and fixed places (the media
+ * render over the page's `@@NAME@@` placeholders and fixed places (the client
  * and socket under `/srv/dedalo/<i>` and `/run/dedalo-<i>/`, the PostgreSQL
- * socket dir), stamped `manual`, then the page's `render` substitution from
+ * socket dir; the media where its registry entry says), stamped `manual`, then the page's `render` substitution from
  * the registry entry (user, group, folder, backup dir) and this host's
  * PostgreSQL binary dir. docs_manual_install_tripwire proves the page prints
  * exactly that placeholder render, so a stale hand instance's remedy — rewrite the
@@ -79,19 +79,34 @@ export function isManualSibling(fs: HostFs, instance: string): boolean {
  * exactly these). The site-builder store is the page's one optional variation
  * of a drop-in (`Wants=` after the stamp), read from the backup drop-in itself.
  */
-function pageAnswers(siteBuilder: boolean): InstallAnswers {
+function pageAnswers(media: string, siteBuilder: boolean): InstallAnswers {
 	// Only the keys the drop-in and manifest renders read (systemd/render.ts).
 	return {
 		instance: '@@INSTANCE@@',
 		install_dir: '@@DIR@@',
 		service_user: '@@USER@@',
 		service_group: '@@GROUP@@',
-		media_path: '/srv/dedalo/@@INSTANCE@@/dedalo/media',
+		media_path: media,
 		unix_socket: '/run/dedalo-@@INSTANCE@@/dedalo_ts.sock',
 		db_socket: LOCAL_PG_SOCKET_DIR,
 		backup_dir: '@@BACKUP_DIR@@',
 		backup_site_builder: siteBuilder,
 	} as InstallAnswers;
+}
+
+/**
+ * The instance's media root as the page spells it: its registry entry's own. The page's
+ * place is `$DIR/media`; an instance built from an earlier release's page has it under
+ * `/srv/dedalo/<i>`, and one on its own volume anywhere — neither is stale for that.
+ */
+function pageMedia(entry: InstanceEntry): string {
+	// A damaged entry (no media): the page's own place is expected, so it is named not ready.
+	if (typeof entry.media !== 'string') return '@@DIR@@/media';
+	if (entry.media === `${entry.install_dir}/media`) return '@@DIR@@/media';
+	const own = `/srv/dedalo/${entry.instance}/`;
+	return entry.media.startsWith(own)
+		? `/srv/dedalo/@@INSTANCE@@/${entry.media.slice(own.length)}`
+		: entry.media;
 }
 
 /**
@@ -155,6 +170,7 @@ export function manualSiblingFiles(
 ): { path: string; content: string }[] {
 	const backup = fs.readText(dropinPath('dedalo-backup@.service', entry.instance)) ?? '';
 	const answers = pageAnswers(
+		pageMedia(entry),
 		backup.includes(`\nWants=${siteBuilderBackupUnit(entry.instance)}\n`),
 	);
 	const paths = instancePaths(answers, '@@PIN@@', '@@GROUP@@');

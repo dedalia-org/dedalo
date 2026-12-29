@@ -75,7 +75,7 @@ export function referenceApacheInput(): SiteInput {
 	return {
 		paths: {
 			...instancePaths(answers, 'reference', 'dedalo'),
-			clientPublish: '/opt/dedalo/master_dedalo/client',
+			clientRoot: '/opt/dedalo/master_dedalo/client/dedalo',
 		},
 		answers,
 		stamp: '# dedalo reference',

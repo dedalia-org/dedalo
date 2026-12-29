@@ -418,7 +418,8 @@ the v1 API adds; for a new site, use the v2-only declaration that follows it:
 On Apache, when the **installer** installed the work system on this same machine, the declaration
 above is not complete: the site's web server cannot read that system's media, which its own web
 backend serves. Its `media` block must also name that backend. For a work instance `museum`, whose
-media is in `/srv/dedalo/museum/dedalo/media`, on Debian or Ubuntu:
+media is in `/srv/dedalo/museum/dedalo/media` (a new install has it in `/home/ded_museum/media`: use the
+`MEDIA_PATH` of the work system), on Debian or Ubuntu:
 
 ```json
   "media": {

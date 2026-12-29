@@ -868,7 +868,7 @@ DEDALO_MAGICK_PATH="/usr/bin/magick"
 		typeLabel: 'string',
 		doc: `This parameter defines the NAME of the media directory as it appears in the URL. Every media URL Dédalo builds is \`/dedalo/<DEDALO_MEDIA_DIR>/\` plus the file path.
 
-Do not confuse it with MEDIA_PATH, which is the directory on disk: this one is the public folder name, and the web server maps the two together (the media rules and the reverse-proxy configuration are generated from both, and they must agree — \`<web root> + /dedalo/<DEDALO_MEDIA_DIR>/…\` must resolve to \`MEDIA_PATH/…\`).
+Do not confuse it with MEDIA_PATH, which is the directory on disk: this one is the public folder name, and the web server maps the two together (the media rules are generated from both: \`/dedalo/<DEDALO_MEDIA_DIR>/…\` leads to \`MEDIA_PATH/…\`).
 
 The default is \`media\` and a new installation should keep it. The reason to change it is an existing installation whose media were published under another folder name (\`media_mib\`, say): setting the old name keeps every URL already diffused to the public working.
 

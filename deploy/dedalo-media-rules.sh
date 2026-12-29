@@ -334,6 +334,8 @@ template() {
 # php handler) can take a media request away from this gate. Regex locations
 # NESTED here are still evaluated, in order — the hardening, then Rule B.
 location ^~ /dedalo/@MEDIADIR@/ {
+	# The files, from MEDIA_PATH itself: the site needs no `root` that ends at it.
+	alias "@ROOT@/";
 	# 0. The marker store itself is never served. `^~` beats every regex below.
 	location ^~ /dedalo/@MEDIADIR@/.publication/ { deny all; return 404; }
 
@@ -406,6 +408,8 @@ DEDALO_TEMPLATE
 # php handler) can take a media request away from this gate. Regex locations
 # NESTED here are still evaluated, in order — the hardening, then Rule B.
 location ^~ /dedalo/@MEDIADIR@/ {
+	# The files, from MEDIA_PATH itself: the site needs no `root` that ends at it.
+	alias "@ROOT@/";
 	# 0. The marker store itself is never served. `^~` beats every regex below.
 	location ^~ /dedalo/@MEDIADIR@/.publication/ { deny all; return 404; }
 
@@ -477,6 +481,8 @@ DEDALO_TEMPLATE
 # php handler) can take a media request away from this gate. Regex locations
 # NESTED here are still evaluated, in order — the hardening, then Rule B.
 location ^~ /dedalo/@MEDIADIR@/ {
+	# The files, from MEDIA_PATH itself: the site needs no `root` that ends at it.
+	alias "@ROOT@/";
 	# 0. The marker store itself is never served. `^~` beats every regex below.
 	location ^~ /dedalo/@MEDIADIR@/.publication/ { deny all; return 404; }
 

@@ -63,6 +63,12 @@ export interface IdentityVerdict {
 		primaryOf: string | null;
 	};
 	folder: FolderPlan;
+	/**
+	 * Who makes a media directory OUTSIDE the folder and /srv/dedalo/<i>, and its missing
+	 * parents — and relabels it: the user below any parent of its own (root never works by
+	 * path in a tree another account controls), else root.
+	 */
+	mediaBy: 'root' | 'user';
 	/** The folder's nearest existing ancestor. */
 	parent: string;
 }
@@ -305,6 +311,9 @@ function unknownSentence(other: OtherInstance): string {
 	return `${head} ${other.unknown} — the installer cannot tell which group it runs as (one group per instance): give it its Group= or remove it`;
 }
 
+/** The folders of an instance the rules compare, as the sentences name them. */
+type OwnFolder = 'install folder' | 'backup folder' | 'media directory';
+
 /**
  * One collision with another instance: its KEY (the problem and the instance,
  * never the file that says so) and its sentence over the sources. The same
@@ -315,12 +324,12 @@ function unknownSentence(other: OtherInstance): string {
 interface Clash {
 	key: string;
 	sentence: (sources: string) => string;
-	/** A folder overlap: whose folder, and which (install or backup) — what derived clauses are told from. */
+	/** A folder overlap: whose folder, and which — what derived clauses are told from. */
 	folder?: {
-		what: 'install folder' | 'backup folder';
+		what: OwnFolder;
 		mine: string;
 		their: string;
-		theirs: 'install' | 'backup';
+		theirs: 'install' | 'backup' | 'media';
 	};
 }
 
@@ -382,25 +391,32 @@ function plainPath(path: string): string {
 }
 
 /** Another instance's folders, each with which one it is. */
-function theirFolders(other: OtherInstance): { dir: string; theirs: 'install' | 'backup' }[] {
-	const folders: [string | null, 'install' | 'backup'][] = [
+function theirFolders(
+	other: OtherInstance,
+): { dir: string; theirs: 'install' | 'backup' | 'media' }[] {
+	type Folder = [string, 'install' | 'backup' | 'media'];
+	const folders: [string | null, Folder[1]][] = [
 		[other.installDir, 'install'],
 		[other.backupDir, 'backup'],
+		[other.mediaDir ?? null, 'media'],
 	];
 	return folders
-		.filter(
-			(item): item is [string, 'install' | 'backup'] => item[0] !== null && isAbsolute(item[0]),
-		)
+		.filter((item): item is Folder => item[0] !== null && isAbsolute(item[0]))
 		.map(([dir, theirs]) => ({ dir: plainPath(dir), theirs }));
+}
+
+/** This install's own folders, each as the sentences name it. */
+function ownFolders(input: IdentityInput): [OwnFolder, string][] {
+	return [
+		['install folder', input.answers.install_dir],
+		['backup folder', input.answers.backup_dir],
+		['media directory', input.answers.media_path],
+	];
 }
 
 /** This install's folders against another instance's folders. */
 function folderClashes(input: IdentityInput, other: OtherInstance): Clash[] {
-	const mine: ['install folder' | 'backup folder', string][] = [
-		['install folder', input.answers.install_dir],
-		['backup folder', input.answers.backup_dir],
-	];
-	return mine.flatMap(([what, dir]) =>
+	return ownFolders(input).flatMap(([what, dir]) =>
 		theirFolders(other)
 			.filter((their) => pathsOverlap(dir, their.dir))
 			.map((their) => ({
@@ -420,14 +436,14 @@ function primaryFolderClashes(clashes: readonly Clash[]): Clash[] {
 }
 
 /**
- * Is a folder clause DERIVED from a primary one (C3-35)? A backup folder
- * inside this install's own folder, or the other instance's folder that lies
+ * Is a folder clause DERIVED from a primary one (C3-35)? A backup folder or
+ * media directory inside this install's own folder, or the other instance's folder that lies
  * inside the install folder already named — the same mistake said again.
  */
 function derivedFolder(clash: Clash, primary: readonly Clash[], installDir: string): boolean {
 	const folder = clash.folder;
 	if (folder === undefined || primary.includes(clash)) return false;
-	if (folder.what === 'backup folder' && sameOrInside(folder.mine, installDir)) return true;
+	if (folder.what !== 'install folder' && sameOrInside(folder.mine, installDir)) return true;
 	return primary.some((item) => sameOrInside(folder.their, item.folder?.their ?? ''));
 }
 
@@ -453,12 +469,15 @@ function groupedClashes(input: IdentityInput): { clauses: string[]; sameFolder: 
 
 // ── the web sites ────────────────────────────────────────────────────────────
 
-/** No folder of the instance inside a directory a web site serves (B7). */
+/**
+ * No folder of the instance inside a directory a web site serves (B7) — the media too: that
+ * site would serve every original outside the media access rules. One inside the install
+ * folder is said once, by the folder's own clause.
+ */
 function webRules(input: IdentityInput): string[] {
-	const mine: [string, string][] = [
-		['install folder', input.answers.install_dir],
-		['backup folder', input.answers.backup_dir],
-	];
+	const mine = ownFolders(input).filter(
+		([what, dir]) => what !== 'media directory' || !sameOrInside(dir, input.answers.install_dir),
+	);
 	return input.sites.flatMap((site) =>
 		(site.roots ?? []).flatMap((root) =>
 			mine
@@ -504,7 +523,7 @@ function foreignWritable(fact: PathFact, input: IdentityInput): boolean {
 
 /** Which folder a parent leads to: the refusal names THAT folder and its path (RDA-240). */
 interface FolderRole {
-	what: 'install folder' | 'backup folder';
+	what: OwnFolder;
 	dir: string;
 }
 
@@ -539,15 +558,55 @@ function backupParents(input: IdentityInput, folder: FolderPlan | string): PathF
 	return input.account.backupAncestors.filter((fact) => !seen.has(fact.path));
 }
 
+/** Does the media lie outside the install folder and the instance's own /srv directory? */
+function mediaOutside(input: IdentityInput): boolean {
+	const { install_dir, instance, media_path } = input.answers;
+	return ![install_dir, `/srv/dedalo/${instance}`].some((dir) => sameOrInside(media_path, dir));
+}
+
+/** The media directory's parents still to judge: those the install folder does not have already. */
+function mediaParents(input: IdentityInput): PathFact[] {
+	if (!mediaOutside(input)) return [];
+	const seen = new Set(input.account.ancestors.map((fact) => fact.path));
+	return (input.account.mediaAncestors ?? []).filter((fact) => !seen.has(fact.path));
+}
+
+/** Who makes a media directory outside the instance's own trees (IdentityVerdict.mediaBy). */
+function mediaMaker(input: IdentityInput): 'root' | 'user' {
+	const owned = (input.account.mediaAncestors ?? []).some(
+		(fact) => fact.exists && usersOwn(fact.owner, input),
+	);
+	return owned ? 'user' : 'root';
+}
+
+/** The user's own directory, and it may write it. */
+function userWritable(fact: PathFact, input: IdentityInput): boolean {
+	return usersOwn(fact.owner, input) && (fact.mode & 0o200) !== 0;
+}
+
+/** The user is to make the media directory, but cannot write the parent it goes in. */
+function mediaMakeRules(input: IdentityInput): string[] {
+	if (!mediaOutside(input) || mediaMaker(input) === 'root') return [];
+	const parent = (input.account.mediaAncestors ?? []).find((fact) => fact.exists);
+	if (parent === undefined || userWritable(parent, input)) return [];
+	const u = input.answers.service_user;
+	return [
+		`${parent.path} is not writable by ${u}, and one of its parents is ${u}'s — the installer cannot make the media directory ${input.answers.media_path} there: choose another --media-path`,
+	];
+}
+
 /** Every existing ancestor's refusals, each naming the folder it leads to. */
 function ancestorRules(input: IdentityInput, folder: FolderPlan | string): string[] {
 	const install: FolderRole = { what: 'install folder', dir: input.answers.install_dir };
 	const backup: FolderRole = { what: 'backup folder', dir: input.answers.backup_dir };
+	const media: FolderRole = { what: 'media directory', dir: input.answers.media_path };
 	const judge = (facts: readonly PathFact[], role: FolderRole) =>
 		facts.filter((fact) => fact.exists).flatMap((fact) => ancestorRule(fact, role, input));
 	return [
 		...judge(input.account.ancestors, install),
 		...judge(backupParents(input, folder), backup),
+		...judge(mediaParents(input), media),
+		...mediaMakeRules(input),
 	];
 }
 
@@ -579,7 +638,7 @@ function createPlan(input: IdentityInput): FolderPlan | string {
 	// Another account's parent is ancestorRules' refusal; the plan is root's then.
 	if (!userChain(input)) return { kind: 'create', by: 'root', ancestors };
 	const parent = account.ancestors.find((fact) => fact.exists);
-	if (parent !== undefined && usersOwn(parent.owner, input) && (parent.mode & 0o200) !== 0) {
+	if (parent !== undefined && userWritable(parent, input)) {
 		return { kind: 'create', by: 'user', ancestors };
 	}
 	return `${parent?.path ?? '/'} is not writable by ${answers.service_user}, and one of its parents is ${answers.service_user}'s — create ${answers.install_dir} owned by ${answers.service_user} yourself`;
@@ -761,6 +820,7 @@ export function identityVerdict(input: IdentityInput): IdentityVerdict {
 		user: userDecision(input),
 		group: groupDecision(input),
 		folder: typeof folder === 'string' ? { kind: 'owned', empty: false } : folder,
+		mediaBy: mediaMaker(input),
 		parent: input.account.ancestors.find((fact) => fact.exists)?.path ?? '/',
 	};
 }

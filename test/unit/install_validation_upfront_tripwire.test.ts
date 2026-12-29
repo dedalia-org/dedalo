@@ -180,6 +180,10 @@ const notNormalized = (value: string): string =>
 const overlaps = (key: string, value: string, place: string): string =>
 	`${key} '${value}' overlaps ${place}, which the installer keeps root-owned or serves to the web — choose a folder outside it`;
 
+/** A media directory in a place the web server never serves. */
+const mediaOverlaps = (value: string, place: string): string =>
+	`media_path '${value}' overlaps ${place}, which the installer never serves to the web — choose a directory of its own, e.g. /home/ded_prado/media`;
+
 /** The refusal of an account name. */
 const badName = (kind: 'user' | 'group', value: string): string =>
 	`service_${kind} '${value}' is not a valid Linux ${kind} name (a-z or _ first, then a-z, 0-9, _, -, . — 32 characters at most)`;
@@ -452,16 +456,54 @@ const BAD_ROWS: readonly BadRow[] = [
 		error: backupNotNormalized('/srv/backups/prado/'),
 	},
 	{
-		name: 'a production MEDIA_PATH whose URL directory is not the engine media dir (the root rule)',
-		answers: { ...PRODUCTION, media_path: '/data/prado/dedalo/files' },
+		name: 'a production MEDIA_PATH without the name of its web address',
+		answers: { ...PRODUCTION, media_path: '/data/prado/files' },
 		error:
-			"media_path '/data/prado/dedalo/files' must end in /dedalo/media (the web root rule: root + /dedalo/<DEDALO_MEDIA_DIR> == MEDIA_PATH, and the installer keeps DEDALO_MEDIA_DIR=media)",
+			"media_path '/data/prado/files' must end in /media (the directory has the name its web address has, /dedalo/media)",
 	},
 	{
-		name: 'a production MEDIA_PATH no web root can serve (the root rule)',
-		answers: { ...PRODUCTION, media_path: '/srv/dedalo/prado/media' },
+		name: 'a production MEDIA_PATH with a .. segment (it would slip past the overlap checks)',
+		answers: { ...PRODUCTION, media_path: '/home/ded_prado/x/../private/media' },
 		error:
-			"media_path '/srv/dedalo/prado/media' must end in /dedalo/media (the web root rule: root + /dedalo/<DEDALO_MEDIA_DIR> == MEDIA_PATH, and the installer keeps DEDALO_MEDIA_DIR=media)",
+			"media_path '/home/ded_prado/x/../private/media' must be a normalized absolute path of at least two levels with plain segments (letters, digits, '.', '_', '-') — no space, no trailing /, no empty, . or .. segment",
+	},
+	{
+		name: 'a production MEDIA_PATH in the code folder',
+		answers: { ...PRODUCTION, media_path: '/home/ded_prado/dedalo/media' },
+		error: mediaOverlaps('/home/ded_prado/dedalo/media', '/home/ded_prado/dedalo'),
+	},
+	{
+		name: 'a production MEDIA_PATH in the private directory',
+		answers: { ...PRODUCTION, media_path: '/home/ded_prado/private/media' },
+		error: mediaOverlaps('/home/ded_prado/private/media', '/home/ded_prado/private'),
+	},
+	{
+		name: "a production MEDIA_PATH in another instance's place",
+		answers: { ...PRODUCTION, media_path: '/srv/dedalo/goya/media' },
+		error: mediaOverlaps('/srv/dedalo/goya/media', '/srv/dedalo'),
+	},
+	...[
+		['/opt/dedalo/x/media', '/opt/dedalo'],
+		['/var/lib/dedalo-install/media', '/var/lib/dedalo-install'],
+	].map(([value, place]) => ({
+		name: `media in ${place}`,
+		answers: { ...PRODUCTION, media_path: value },
+		error: mediaOverlaps(value as string, place as string),
+	})),
+	{
+		name: 'a backup folder around the media directory',
+		answers: { ...PRODUCTION, backup_dir: '/data/b', media_path: '/data/b/media' },
+		error: overlaps('backup_dir', '/data/b', '/data/b/media'),
+	},
+	{
+		name: 'a backup folder inside the media directory',
+		answers: { ...PRODUCTION, backup_dir: '/home/ded_prado/media/backups' },
+		error: overlaps('backup_dir', '/home/ded_prado/media/backups', '/home/ded_prado/media'),
+	},
+	{
+		name: 'a client source that does not exist',
+		answers: { ...PRODUCTION, client_source: 'link' },
+		error: 'client_source must be published|code',
 	},
 	// ── the install folder and the service account (owner decisions 2026-10-12) ──
 	{
@@ -518,13 +560,9 @@ const BAD_ROWS: readonly BadRow[] = [
 		error: overlaps('backup_dir', '/var/lib/dedalo-install/prado', '/var/lib/dedalo-install'),
 	},
 	{
-		name: "an install folder containing MEDIA_PATH's web root",
-		answers: {
-			...PRODUCTION,
-			media_path: '/data/web/prado/dedalo/media',
-			install_dir: '/data/web',
-		},
-		error: overlaps('install_dir', '/data/web', '/data/web/prado'),
+		name: 'an install folder inside the media directory',
+		answers: { ...PRODUCTION, media_path: '/data/media', install_dir: '/data/media/prado' },
+		error: overlaps('install_dir', '/data/media/prado', '/data/media'),
 	},
 	{
 		name: 'a service user name Linux refuses',

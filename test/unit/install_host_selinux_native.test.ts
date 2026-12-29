@@ -162,6 +162,7 @@ describe('SELinux contexts and the one policy rule (a, b)', () => {
 			expect(selinuxLog(host)).toEqual([
 				`/usr/sbin/semanage fcontext -a -t httpd_var_run_t /run/dedalo-${INSTANCE}(/.*)?`,
 				`/usr/sbin/semanage fcontext -a -t httpd_sys_content_t /srv/dedalo/${INSTANCE}(/.*)?`,
+				`/usr/sbin/semanage fcontext -a -t httpd_sys_content_t ${HOME_DIR}/media(/.*)?`,
 				...(acme
 					? [
 							`/usr/sbin/semanage fcontext -a -t httpd_sys_content_t /var/lib/dedalo-install/acme/${INSTANCE}(/.*)?`,
@@ -172,6 +173,7 @@ describe('SELinux contexts and the one policy rule (a, b)', () => {
 				`/usr/sbin/semanage fcontext -a -t var_lib_t ${HOME_DIR}/private(/.*)?`,
 				`/usr/sbin/semanage fcontext -a -t var_lib_t ${HOME_DIR}/backups(/.*)?`,
 				`/usr/sbin/restorecon -RF /srv/dedalo/${INSTANCE}`,
+				`${asService()} /usr/sbin/restorecon -RF ${HOME_DIR}/media`,
 				...(acme ? [`/usr/sbin/restorecon -RF /var/lib/dedalo-install/acme/${INSTANCE}`] : []),
 				// The folder this install created (root's, under root's /home): itself only.
 				`/usr/sbin/restorecon -F ${HOME_DIR}`,
@@ -358,7 +360,7 @@ describe("the socket rule in the spelling the host's policy accepts (a — campa
 					stdout: [
 						other,
 						...[`/srv/dedalo/${INSTANCE}(/.*)?`, HOME_DIR].map((x) => `${x}  all files  x`),
-						...['dedalo', 'private', 'backups'].map(
+						...['media', 'dedalo', 'private', 'backups'].map(
 							(name) => `${HOME_DIR}/${name}(/.*)?  all files  x`,
 						),
 					].join('\n'),
@@ -394,7 +396,7 @@ describe("the socket rule in the spelling the host's policy accepts (a — campa
 				'utf8',
 			),
 		) as { created: { host: { selinux_fcontexts: string[] } } };
-		expect(state.created.host.selinux_fcontexts.length).toBe(7);
+		expect(state.created.host.selinux_fcontexts.length).toBe(8);
 		const before = loggedCommands(host.root).length;
 		// The instance never started (host_first_boot not reached): the abort is a FULL one
 		// (C3-11), so it asks the database name back.
@@ -582,7 +584,7 @@ describe('refcounted undo (d)', () => {
 		const before = loggedCommands(host.root).length;
 		expect((await runHost(host, laterRequest('abort', plan))).outcome.result).toBe('aborted');
 		const undone = selinuxLog(host, before);
-		expect(undone.filter((line) => line.includes('fcontext -d')).length).toBe(7);
+		expect(undone.filter((line) => line.includes('fcontext -d')).length).toBe(8);
 		expect(undone).toContain('/usr/sbin/semodule -X 400 -r dedalo_engine');
 		// The runtime's label named the unloaded type: relabelled to its default.
 		expect(undone).toContain(`/usr/sbin/restorecon -F /opt/dedalo/bun/${BUN_PIN}/bun`);
@@ -598,7 +600,7 @@ describe('refcounted undo (d)', () => {
 		const before = loggedCommands(host.root).length;
 		expect((await runHost(host, laterRequest('abort', plan))).outcome.result).toBe('aborted');
 		const undone = selinuxLog(host, before);
-		expect(undone.filter((line) => line.includes('fcontext -d')).length).toBe(7);
+		expect(undone.filter((line) => line.includes('fcontext -d')).length).toBe(8);
 		expect(undone.filter((line) => line.includes('semodule -X 400 -r'))).toEqual([]);
 		expect(readFileSync(join(host.root, MODULE), 'utf8')).toBe(OURS);
 	});

@@ -134,6 +134,8 @@ export interface ScratchIdentity {
 	home?: string;
 	/** The existing account's supplementary groups (`id -G` beyond its own). */
 	extraGroups?: readonly { name: string; gid: number }[];
+	/** SELinux: the file-context specs of a media directory away from its default place. */
+	contexts?: readonly string[];
 }
 
 /** The default layout: a new system account ded_<i> in /home/ded_<i>. */
@@ -627,7 +629,8 @@ function selinuxAnswers(variant: HostVariant, identity: ScratchIdentity): Record
 		...(variant.tls === 'letsencrypt' ? [`/var/lib/dedalo-install/acme/${INSTANCE}(/.*)?`] : []),
 		...(variant.tls === 'local_ca' ? [`${fcontextEscape(LOCAL_CA_DIR)}(/.*)?`] : []),
 		fcontextEscape(identity.dir),
-		...['dedalo', 'private', 'backups'].map(
+		...(identity.contexts ?? []),
+		...['media', 'dedalo', 'private', 'backups'].map(
 			(name) => `${fcontextEscape(`${identity.dir}/${name}`)}(/.*)?`,
 		),
 	];
@@ -654,6 +657,18 @@ function selinuxAnswers(variant: HostVariant, identity: ScratchIdentity): Record
 			stdout: 'system_u:object_r:dedalo_engine_exec_t:s0\n',
 		},
 		{ match: `/usr/bin/stat -c %C ${BUN_PATH}`, stdout: 'system_u:object_r:usr_t:s0\n' },
+		// Any other directory: a home below /home, else one of the policy's base types (a
+		// match is a prefix, so the longer ones come first).
+		...(
+			[
+				['/home/', 'user_home_dir_t'],
+				['/home', 'home_root_t'],
+				['/', 'var_t'],
+			] as const
+		).map(([path, type]) => ({
+			match: `/usr/bin/stat -c %C ${path}`,
+			stdout: `system_u:object_r:${type}:s0\n`,
+		})),
 		// The started engine: in its own domain once systemd ran the relabelled runtime.
 		{
 			match: `/usr/bin/systemctl show -p MainPID --value dedalo-ts@${INSTANCE}.service`,

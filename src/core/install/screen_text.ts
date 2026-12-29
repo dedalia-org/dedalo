@@ -125,7 +125,7 @@ export const QUESTION_TEXT: Readonly<Record<string, { label: string; description
 		install_dir: {
 			label: 'Install folder',
 			description:
-				'Where this instance lives: its code (dedalo/), private settings (private/) and backups (backups/). Any absolute path, e.g. /home/my_domain.org/dedalo. Created owned by the service user if missing; an existing folder is used only if empty or already the service user’s. Its parent is never changed.',
+				'Where this instance lives: its code (dedalo/), private settings (private/), media (media/) and backups (backups/). Any absolute path, e.g. /home/my_domain.org/dedalo. Created owned by the service user if missing; an existing folder is used only if empty or already the service user’s. Its parent is never changed.',
 		},
 		service_user: {
 			label: 'Service user',
@@ -191,7 +191,7 @@ export const QUESTION_TEXT: Readonly<Record<string, { label: string; description
 		media_path: {
 			label: 'Media directory',
 			description:
-				'Absolute path where images, documents and recordings are stored (often its own volume).',
+				'Absolute path where images, documents and recordings are stored. Default: media/ in the install folder; it may be another place, e.g. its own volume, in a directory named media.',
 		},
 		unix_socket: {
 			label: 'Server socket',
@@ -347,6 +347,11 @@ export const QUESTION_TEXT: Readonly<Record<string, { label: string; description
 			description:
 				'The unix socket `bun run dev` also binds (SERVER_UNIX_SOCKET), absolute path. One per checkout: the default carries the entity (/tmp/dedalo_ts_<entity>.sock), so two installs on this machine never share one. If a running server already answers on it, the Review refuses.',
 		},
+		client_source: {
+			label: 'Client files',
+			description:
+				'Where the web server serves the interface files from. Not the code folder where SELinux is active (RHEL, Rocky, AlmaLinux): the installer refuses it there.',
+		},
 		backup_dir: {
 			label: 'Backup directory',
 			description:
@@ -478,6 +483,18 @@ export const OPTION_TEXT = Object.freeze({
 			description: 'Logged-in users read everything; anyone reads published media.',
 		},
 		false: { label: 'false', description: 'No media access control.' },
+	} as Record<string, { label: string; description: string }>,
+	client_source: {
+		published: {
+			label: 'Published copy',
+			description:
+				'/srv/dedalo/<instance>/client: the engine copies its client there at every start, so client and engine are always the same version (recommended).',
+		},
+		code: {
+			label: 'Code folder',
+			description:
+				'<install folder>/dedalo/client/dedalo, served directly. During an update the new client is served for a moment before the engine restarts.',
+		},
 	} as Record<string, { label: string; description: string }>,
 	db_mode: {
 		create: {
@@ -691,6 +708,7 @@ export const REVIEW_TEXT = Object.freeze({
 	address: 'address',
 	certificate: 'certificate',
 	backups: 'backups',
+	clientSource: 'client files',
 	hostCommands: 'host commands',
 	devServer: 'development server',
 	devNames: 'certificate names',

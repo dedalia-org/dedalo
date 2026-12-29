@@ -39,7 +39,7 @@ import { unitsRefreshCommand as refreshUnitsVerb } from '../../../../config/unit
 import type { InstallAnswers } from '../../install_plan.ts';
 import { backupDbDir, LOCAL_PG_SOCKET_DIR } from '../../install_plan.ts';
 import type { PlannedKey } from '../../writable_roots.ts';
-import type { InstancePaths } from '../layout.ts';
+import { type InstancePaths, usesSrv } from '../layout.ts';
 import type { OsRow } from '../os_support.ts';
 import { systemdEnvironment, systemdQuoted } from '../quote.ts';
 import { sourceText } from '../source.ts';
@@ -127,13 +127,19 @@ export function pathUnderRoot(path: string, root: string): boolean {
 	return path === root || path.startsWith(`${root}/`);
 }
 
+/** The PostgreSQL socket's directory: the answered one, or the distribution's. */
+function pgSocketDir(answers: InstallAnswers): string {
+	const { db_socket } = answers;
+	return typeof db_socket === 'string' && db_socket !== '' ? db_socket : LOCAL_PG_SOCKET_DIR;
+}
+
 /**
  * THE WRITABLE ROOTS of an instance (owner ruling C32, 2026-11-13 — the
  * template runs `ProtectSystem=strict`, so every other path is read-only to the
  * engine): the install folder (the tree, ../private — sessions, the state file,
  * export artifacts, the ontology IO dir —, backups/code), the backup units'
- * dir, the web root (MEDIA_PATH lives under it — THE ROOT RULE) and the client
- * publish dir, the socket dir (systemd's RuntimeDirectory is writable by its own
+ * dir, the instance's /srv/dedalo/<i> (the published client) when it has one,
+ * MEDIA_PATH, the socket dir (systemd's RuntimeDirectory is writable by its own
  * rule; listed so a socket answered elsewhere is covered), the PostgreSQL socket
  * dir (a unix connect works on a read-only mount; listed so a DB_SOCKET under a
  * protected path is covered — and visible), and the temp dirs (uploads staging,
@@ -142,17 +148,13 @@ export function pathUnderRoot(path: string, root: string): boolean {
  * list. A root under another listed root is dropped; order = this order.
  */
 export function writableRoots(paths: InstancePaths, answers: InstallAnswers): string[] {
-	const pgSocketDir =
-		typeof answers.db_socket === 'string' && answers.db_socket !== ''
-			? answers.db_socket
-			: LOCAL_PG_SOCKET_DIR;
 	const candidates = [
 		paths.instanceDir,
 		paths.backupDir,
-		paths.webRoot,
-		paths.clientPublish,
+		...(usesSrv(paths) ? [paths.srv] : []),
+		paths.media,
 		paths.socketDir,
-		pgSocketDir,
+		pgSocketDir(answers),
 		'/tmp',
 		'/var/tmp',
 		// Trailing `/` run trimmed linearly (W3 ReDoS lint: `\/+$` was quadratic).
@@ -239,7 +241,9 @@ export function serverDropin(
 		systemdEnvironment({ key: 'HOME', value: paths.instanceDir }),
 		'ExecStart=',
 		`ExecStart=${paths.bun} run src/server.ts`,
-		systemdEnvironment({ key: 'DEDALO_CLIENT_PUBLISH_DIR', value: paths.clientPublish }),
+		...(paths.clientPublish === null
+			? []
+			: [systemdEnvironment({ key: 'DEDALO_CLIENT_PUBLISH_DIR', value: paths.clientPublish })]),
 		...writableRoots(paths, answers).map((root) => `ReadWritePaths=${systemdQuoted(root)}`),
 		systemdEnvironment({
 			key: 'DEDALO_WRITABLE_ROOTS_MANIFEST',

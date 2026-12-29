@@ -278,7 +278,6 @@
 		"src/core/install/host/facts.ts": 5,
 		"src/core/install/host/host_executor.ts": 8,
 		"src/core/install/host/ids.ts": 7,
-		"src/core/install/host/layout.ts": 1,
 		"src/core/install/host/os_support.ts": 3,
 		"src/core/install/host/production/account_facts.ts": 10,
 		"src/core/install/host/production/address_claims.ts": 4,
@@ -906,8 +905,8 @@
 		"tools/tool_upload/server/staged_json.ts": 1
 	},
 	"summary": {
-		"files": 902,
-		"total": 3850
+		"files": 901,
+		"total": 3849
 	},
 	"fingerprints": {
 		"src/ai/agent/anthropic_provider.ts": [
@@ -2484,7 +2483,6 @@
 			"types:StackHostStepId",
 			"types:StepId"
 		],
-		"src/core/install/host/layout.ts": ["exports:webRootOf"],
 		"src/core/install/host/os_support.ts": [
 			"exports:isQuotedValue",
 			"types:PackageTool",

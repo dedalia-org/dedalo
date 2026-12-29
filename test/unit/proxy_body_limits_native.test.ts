@@ -585,7 +585,10 @@ function siteInput(
 		tls_extra_names: '',
 	} as unknown as InstallAnswers;
 	return {
-		paths: { ...instancePaths(answers, '1.4.5', 'ded_zzbl'), clientPublish: join(root, 'client') },
+		paths: {
+			...instancePaths(answers, '1.4.5', 'ded_zzbl'),
+			clientRoot: join(root, 'client', 'dedalo'),
+		},
 		answers,
 		stamp: dropinStamp('zzbl', `sha256:${'ab'.repeat(32)}`),
 		cert: certificate(root),

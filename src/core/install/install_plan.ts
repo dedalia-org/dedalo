@@ -302,6 +302,8 @@ export interface InstallAnswers {
 	media_path: string;
 	unix_socket: string;
 	media_access_mode: string;
+	/** production: CLIENT_SOURCES — the engine's published copy, or the code's own client/ ('' elsewhere). */
+	client_source: string;
 	update_servers: UpdateServersChoice;
 	/** OPTIONAL thesauri only — core tlds are removed (with a note). */
 	hierarchies: string[];
@@ -455,6 +457,7 @@ const ANSWER_CLASS: Readonly<Record<keyof InstallAnswers, 'secret' | 'plain'>> =
 	media_path: 'plain',
 	unix_socket: 'plain',
 	media_access_mode: 'plain',
+	client_source: 'plain',
 	update_servers: 'plain',
 	hierarchies: 'plain',
 	register_tools: 'plain',
@@ -512,6 +515,7 @@ export const HOST_ONLY_ANSWER_KEYS: readonly (keyof InstallAnswers)[] = Object.f
 	'service_group',
 	'backup_dir',
 	'backup_site_builder',
+	'client_source',
 	'image_source',
 	'image_repository',
 	'image_version',
@@ -687,13 +691,11 @@ function parseRoute(value: unknown, problems: FieldError[]): InstallRoute {
  *  - production: the instance's own names (docs/install/multi_instance.md) —
  *    database `dedalo_<i>` owned by the PEER role `ded_<i>` (the instance's own
  *    unix user, over the local socket `/var/run/postgresql`: no database
- *    password exists at rest — phase 4, owner question Q2), media
- *    `/srv/dedalo/<i>/dedalo/media` (THE ROOT RULE: the site file's
- *    `root /srv/dedalo/<i>` + `/dedalo/media` must equal MEDIA_PATH — the
- *    pre-phase-4 `/srv/dedalo/<i>/media` could satisfy no root), socket
+ *    password exists at rest — phase 4, owner question Q2), socket
  *    `/run/dedalo-<i>/dedalo_ts.sock` (systemd RuntimeDirectory), the install
  *    folder `/home/ded_<i>` and the service user `ded_<i>` (LEVEL 1 — owner
- *    decisions 2026-10-12), then (LEVEL 2, derived from level 1) backups
+ *    decisions 2026-10-12), then (LEVEL 2, derived from level 1) media
+ *    `<install_dir>/media` (owner decision 2026-12-29), backups
  *    `<install_dir>/backups` (the code updater's `<tree>/../backups`) and the
  *    PEER role = the service user, publication database `web_<i>`, Let's
  *    Encrypt, a created database; '' while the instance is missing or
@@ -725,9 +727,11 @@ export interface RouteDefaults {
 	readonly image_source: string;
 	/** DEDALO_MEDIA_ACCESS_MODE: production writes `publication` explicitly; elsewhere '' (not written). */
 	readonly media_access_mode: string;
+	/** Where the site serves the client from; '' on the routes without a site of their own. */
+	readonly client_source: string;
 }
 
-/** The level-1 answers the level-2 defaults (backup_dir, db_username) derive from. */
+/** The level-1 answers the level-2 defaults (media_path, backup_dir, db_username) derive from. */
 export interface IdentityLevel {
 	readonly install_dir: string;
 	readonly service_user: string;
@@ -749,6 +753,7 @@ const STACK_DEFAULTS: RouteDefaults = Object.freeze({
 	// The image source is the installer's identity's (stackDefaults): Official, or Build for a dev build.
 	image_source: '',
 	media_access_mode: '',
+	client_source: '',
 });
 
 /**
@@ -785,7 +790,6 @@ function productionDefaults(instance: string, level: IdentityLevel | null): Rout
 		db_hostname: 'localhost',
 		db_socket: LOCAL_PG_SOCKET_DIR,
 		db_database: derive((name) => `dedalo_${name}`),
-		media_path: derive((name) => `/srv/dedalo/${name}/dedalo/media`),
 		unix_socket: derive((name) => `/run/dedalo-${name}/dedalo_ts.sock`),
 		mysql_database: named === '' ? 'web_dedalo' : `web_${named}`,
 		tls_mode: 'letsencrypt',
@@ -797,17 +801,19 @@ function productionDefaults(instance: string, level: IdentityLevel | null): Rout
 		// Written, never left to the engine's fail-closed default: the same key
 		// the host route and an `--engine-only` run both write (C3-44).
 		media_access_mode: 'publication',
+		client_source: 'published',
 	};
 }
 
-/** The level-2 production defaults: the role and the backup dir follow the level-1 answers. */
+/** The level-2 production defaults: the role, the media and the backup dir follow the level-1 answers. */
 function levelTwoDefaults(
 	named: string,
 	level: IdentityLevel,
-): Pick<RouteDefaults, 'db_username' | 'backup_dir'> {
-	if (named === '') return { db_username: '', backup_dir: '' };
+): Pick<RouteDefaults, 'db_username' | 'media_path' | 'backup_dir'> {
+	if (named === '') return { db_username: '', media_path: '', backup_dir: '' };
 	return {
 		db_username: level.service_user,
+		media_path: level.install_dir === '' ? '' : `${level.install_dir}/media`,
 		backup_dir: level.install_dir === '' ? '' : `${level.install_dir}/backups`,
 	};
 }
@@ -827,12 +833,13 @@ const DEVELOPER_DEFAULTS: RouteDefaults = Object.freeze({
 	backup_dir: '',
 	image_source: '',
 	media_access_mode: '',
+	client_source: '',
 });
 
 /**
  * The route's defaults. LEVELLED (owner decisions 2026-10-12): `level` — the
  * level-1 answers (install_dir, service_user) as the operator gave them — is
- * what the level-2 production defaults (backup_dir, db_username) derive from;
+ * what the level-2 production defaults (media_path, backup_dir, db_username) derive from;
  * absent = the level-1 defaults themselves.
  */
 export function routeDefaults(
@@ -1052,6 +1059,7 @@ function hostAnswers(raw: RawAnswers, d: RouteDefaults) {
 		service_group: text(raw, 'service_group'),
 		backup_dir: textOr(raw, 'backup_dir', d.backup_dir),
 		backup_site_builder: flag(raw, 'backup_site_builder'),
+		client_source: textOr(raw, 'client_source', d.client_source),
 		image_source: textOr(raw, 'image_source', d.image_source),
 		image_repository: text(raw, 'image_repository'),
 		image_version: text(raw, 'image_version'),
@@ -1945,6 +1953,7 @@ export const INSTALL_CLI_FLAGS: readonly {
 	{ flag: '--media-path', key: 'media_path', kind: 'value' },
 	{ flag: '--socket', key: 'unix_socket', kind: 'value' },
 	{ flag: '--media-access-mode', key: 'media_access_mode', kind: 'value' },
+	{ flag: '--client-source', key: 'client_source', kind: 'value' },
 	{ flag: '--hierarchies', key: 'hierarchies', kind: 'value' },
 	{ flag: '--ontologies', key: 'ontologies', kind: 'value' },
 	{ flag: '--ontology-source', key: 'ontology_source', kind: 'value' },

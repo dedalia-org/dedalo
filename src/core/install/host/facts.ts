@@ -156,6 +156,12 @@ export interface HostFacts {
 	 * be written on the TARGET side (production/selinux.ts). [] off the RHEL family.
 	 */
 	selinuxSubs: (readonly [string, string])[];
+	/**
+	 * The SELinux type of every EXISTING parent of MEDIA_PATH (null: it could not be read) —
+	 * the web server must be able to search each (production/preflight.ts). Optional: empty
+	 * where SELinux is not active, absent in a state frozen before it was measured.
+	 */
+	mediaLabels?: { path: string; type: string | null }[];
 	/** What the host firewall reports (firewall.ts gives the verdict — told, never changed). */
 	firewall: FirewallFacts;
 	certIssued: boolean;
@@ -408,6 +414,28 @@ async function selinuxFacts(runner: CommandRunner, fs: HostFs, row: OsRow): Prom
 	return mode === 'enforcing' || mode === 'permissive' ? mode : 'disabled';
 }
 
+/** The type of a security context (`user:role:type:level`), or null. */
+function contextType(context: string): string | null {
+	return /^[^:\s]+:[^:\s]+:([^:\s]+)/.exec(context.trim())?.[1] ?? null;
+}
+
+/** The label of each existing parent of the media directory (nothing where SELinux is off). */
+async function mediaLabelFacts(
+	runner: CommandRunner,
+	row: OsRow,
+	mode: SelinuxMode,
+	account: AccountFacts,
+): Promise<{ path: string; type: string | null }[]> {
+	if (!['enforcing', 'permissive'].includes(mode)) return [];
+	const labels: { path: string; type: string | null }[] = [];
+	const parents = (account.mediaAncestors ?? []).filter((fact) => fact.exists);
+	for (const { path } of parents) {
+		const result = await probe(runner, [binaryOf(row, 'stat'), '-c', '%C', path]);
+		labels.push({ path, type: result.exitCode === 0 ? contextType(result.stdout) : null });
+	}
+	return labels;
+}
+
 /**
  * `SELINUXTYPE=<name>` alone on its line. Horizontal whitespace only around it
  * (W3 ReDoS lint): the retired multiline `^\s*…\s*$` crossed line breaks — the
@@ -642,6 +670,8 @@ export async function gatherHostFacts(
 	const packages = await packageFacts(runner, row);
 	const kind = webKindOf(answers, fs);
 	const ss = await probe(runner, [binaryOf(row, 'ss'), '-ltnpH']);
+	const identity = await gatherIdentityFacts(runner, fs, row, answers);
+	const selinux = await selinuxFacts(runner, fs, row);
 	return {
 		...os,
 		...(await cpuFacts(runner, fs)),
@@ -665,10 +695,11 @@ export async function gatherHostFacts(
 		addresses: addressFacts(fs),
 		packages,
 		...(await pgFacts(runner, fs, row, answers, packages)),
-		...(await gatherIdentityFacts(runner, fs, row, answers)),
+		...identity,
 		...(await nameFacts(runner, fs, row, paths, kind)),
 		ports: listeningPorts(ss.stdout),
-		selinux: await selinuxFacts(runner, fs, row),
+		selinux,
+		mediaLabels: await mediaLabelFacts(runner, row, selinux, identity.account),
 		selinuxSubs: selinuxSubsFacts(fs, row),
 		firewall: await firewallFacts(runner, fs, row),
 		sourceIsGit: existsSync(join(source, '.git')),

@@ -28,7 +28,7 @@
  */
 
 import { dirname } from 'node:path';
-import { normalizeInstallAnswers } from '../../install_plan.ts';
+import { type InstallAnswers, normalizeInstallAnswers } from '../../install_plan.ts';
 import { PLAN_FILE, STATE_FILE } from '../../run_files_core.ts';
 import type { HostFs } from '../fs.ts';
 import { INSTALL_STATE_ROOT } from '../layout.ts';
@@ -40,6 +40,8 @@ export interface OtherInstance {
 	group: string | null;
 	installDir: string | null;
 	backupDir: string | null;
+	/** Its media directory (absent: the source does not say). */
+	mediaDir?: string | null;
 	/** The file that says so. */
 	source: string;
 	/**
@@ -124,6 +126,7 @@ function registryRecords(fs: HostFs): OtherInstance[] {
 					group: field(entry, 'group'),
 					installDir: field(entry, 'install_dir'),
 					backupDir: field(entry, 'backup_dir'),
+					mediaDir: field(entry, 'media'),
 					source,
 					unknown: null,
 				},
@@ -159,6 +162,11 @@ function named(value: string): string | null {
 	return value === '' ? null : value;
 }
 
+/** The media directory on THIS host: a docker or trial record's path is a container's. */
+function hostMedia(answers: InstallAnswers): string | null {
+	return answers.route === 'production' ? named(answers.media_path) : null;
+}
+
 /** The service account a host run record froze (its group from the facts, never the plan's ''). */
 function runRecord(fs: HostFs, instance: string): OtherInstance | null {
 	const dir = `${INSTALL_STATE_ROOT}/${instance}`;
@@ -175,6 +183,7 @@ function runRecord(fs: HostFs, instance: string): OtherInstance | null {
 			named(answers.service_group || answers.service_user),
 		installDir: named(answers.install_dir),
 		backupDir: named(answers.backup_dir),
+		mediaDir: hostMedia(answers),
 		source: `${dir}/${STATE_FILE}`,
 		unknown: null,
 	};

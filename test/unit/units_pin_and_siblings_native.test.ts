@@ -165,7 +165,12 @@ function plantRecordedSibling(host: ScratchHost, name: string): void {
  * render over the page's placeholders, then the page's `render` substitution),
  * with its registry entry and no install record.
  */
-function plantManualSibling(host: ScratchHost, name: string, pin: string = BUN_PIN): string[] {
+function plantManualSibling(
+	host: ScratchHost,
+	name: string,
+	pin: string = BUN_PIN,
+	media = '@@DIR@@/media',
+): string[] {
 	const values: Record<string, string> = {
 		'@@INSTANCE@@': name,
 		'@@USER@@': `ded_${name}`,
@@ -182,7 +187,7 @@ function plantManualSibling(host: ScratchHost, name: string, pin: string = BUN_P
 		install_dir: '@@DIR@@',
 		service_user: '@@USER@@',
 		service_group: '@@GROUP@@',
-		media_path: '/srv/dedalo/@@INSTANCE@@/dedalo/media',
+		media_path: media,
 		unix_socket: '/run/dedalo-@@INSTANCE@@/dedalo_ts.sock',
 		backup_dir: '@@BACKUP_DIR@@',
 		backup_site_builder: false,
@@ -211,7 +216,7 @@ function plantManualSibling(host: ScratchHost, name: string, pin: string = BUN_P
 			selinux_module: false,
 			nginx_map_owner: false,
 			catch_all: false,
-			media: `/srv/dedalo/${name}/dedalo/media`,
+			media: fill(media),
 			user: `ded_${name}`,
 			group: `ded_${name}`,
 			install_dir: `/home/ded_${name}`,
@@ -367,6 +372,23 @@ describe('RCY-119: the running pin is the drop-in ExecStart, never the registry'
 		expect(stale.blockers.map((b) => b.instance)).toEqual(['byhand']);
 		expect(stale.blockers[0]?.remedy).toContain('keeping the runtime its ExecStart= runs');
 	});
+});
+
+describe('a hand sibling is judged with its OWN media place (2026-12-29)', () => {
+	for (const media of [
+		'@@DIR@@/media',
+		// an earlier release's page: nothing has to move
+		'/srv/dedalo/@@INSTANCE@@/dedalo/media',
+		'/mnt/volume/media',
+	]) {
+		test(`${media}: ready`, async () => {
+			const host = await installed();
+			plantManualSibling(host, 'byhand', BUN_PIN, media);
+			plantEarlierShipped(host);
+			expect(registered(host).length).toBeGreaterThan(1);
+			expect(refreshInstanceUnits(INSTANCE, depsOf(host)).blockers).toEqual([]);
+		});
+	}
 });
 
 describe('RCY-206: a hand sibling is judged with its OWN body-limit record', () => {

@@ -50,7 +50,7 @@ The `host_web_http` and `host_web_site` steps write **one site file** for the in
 On Apache the instance also gets [its own web backend](#one-apache-backend-per-instance), and the site file only passes requests to it. The shipped reference Apache files, `deploy/apache.conf` (the host's site) and `deploy/apache-backend.conf` (the instance's backend), are this same render for a single-instance layout; the nginx reference files under `deploy/` follow the same rules. The site has:
 
 - **every name made the instance's own** — the nginx `upstream dedalo_<i>`, the rate-limit zone `dedalo_<i>_api`, the log files `dedalo-<i>.*.log` — so two instances on one host never share a name;
-- **the instance's paths** — the socket `/run/dedalo-<i>/dedalo_ts.sock`, the client the engine publishes at `/srv/dedalo/<i>/client` (the web server never reads the code tree), the site's `root /srv/dedalo/<i>`;
+- **the instance's paths** — the socket `/run/dedalo-<i>/dedalo_ts.sock`, the media directory, and the client the engine publishes at `/srv/dedalo/<i>/client` (or the code's own `client/`, with `--client-source code`);
 - **the certificate** — `/etc/letsencrypt/live/dedalo-<i>/` for Let's Encrypt, `/opt/dedalo/instances/<i>/tls/` for a local certificate authority (whose other addresses join the server name), or your institution's files where they are;
 - `http2 on;` (nginx 1.25.1 or newer), `server_tokens off`, and the security headers (`Strict-Transport-Security`, `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`) in every location that sets its own headers;
 - **the app page proxied to the engine**: `/dedalo/core/page/` and every `.html` document under `/dedalo/` are served by the engine, with its `Content-Security-Policy`, and only the scripts, styles and images come from the client folder. Served from the folder, the page would carry no policy;
@@ -164,20 +164,11 @@ An internal instance, or one whose media is public by policy, can serve the medi
 !!! danger "Open means open"
     No login is required and no per-record or per-project rule applies: anyone who can reach the server reads every image, document and recording. Decide this deliberately for the collection you actually hold — a restricted fonds, an embargoed deposit or personal data makes it the wrong choice.
 
-### The root rule
+### Where the media URL leads
 
-**The generated nginx locations carry no `root` and no `alias`.** They inherit the server's `root`, so the server `root` must satisfy:
+**The generated nginx rules carry `alias <MEDIA_PATH>/;`**, as the Apache site carries an `Alias`: `/dedalo/<media directory>/…` is `MEDIA_PATH/…`, wherever that directory is. The site needs no server `root` for the media, and no folder beside the media is served.
 
-```text
-<root> + /dedalo/<media directory>/…   ==   MEDIA_PATH/…
-```
-
-On a production instance that is `root /srv/dedalo/<i>;` with `MEDIA_PATH=/srv/dedalo/<i>/dedalo/media` — which is why the installer refuses a production `MEDIA_PATH` that does not end in `/dedalo/media`.
-
-!!! warning "Get this wrong and the symptom lies to you"
-    A mismatched root produces a `404` on every media file *while the access gate itself is working perfectly*. It looks like a permissions problem and it is not. Test it against a file you know exists.
-
-Apache has no such subtlety: an `Alias` maps the URL onto `MEDIA_PATH` directly.
+Root's copy of the rules takes the path from its `--source` option, so give it the instance's real `MEDIA_PATH`. A copy rendered by a release before this one has no `alias` and still needs the old `root` (`<root>/dedalo/<media directory>` equal to `MEDIA_PATH`): refresh the copy before you remove that line.
 
 ## The settings that bite
 
@@ -223,7 +214,7 @@ A `/health` that is green over the socket but `404`s or `403`s through the domai
 
 ## A site written by hand
 
-A host [installed by hand](manual_install.md) writes the installer's own site file, printed in full in [`host_web_site`](manual_install.md#manual-host_web_site). The reference configurations below, `deploy/nginx.conf` and `deploy/apache.conf`, are for a host on [the single-unit set](manual_install.md#the-single-unit-set) of before 2026-10-12, with its single-instance layout (`MEDIA_PATH=/srv/dedalo/media`, so `root /srv;`). Obtain the certificate with your distribution's `certbot` (`certbot certonly --webroot`, as the installer does) or use your institution's.
+A host [installed by hand](manual_install.md) writes the installer's own site file, printed in full in [`host_web_site`](manual_install.md#manual-host_web_site). The reference configurations below, `deploy/nginx.conf` and `deploy/apache.conf`, are for a host on [the single-unit set](manual_install.md#the-single-unit-set) of before 2026-10-12, with its single-instance layout (`MEDIA_PATH=/srv/dedalo/media`). Obtain the certificate with your distribution's `certbot` (`certbot certonly --webroot`, as the installer does) or use your institution's.
 
 `deploy/nginx.conf` is for a **host's** nginx: it includes root's copy of the media rules from `/etc/nginx/dedalo/`, which no container mounts. The [docker stack](docker.md) serves a different file. By default this is `deploy/nginx.docker.conf`, which `scripts/reference_docker_site.ts` generates from the installer's own renderer (gate: `reference_docker_site_tripwire`). The installer writes its own render of it, `deploy/nginx.docker.generated.conf`. Both read only what `docker-compose.yml` mounts: the rules the engine writes into the media volume, and the served pair in `deploy/certs/served/` at `/etc/dedalo/certs`.
 
@@ -275,7 +266,6 @@ server {
 	ssl_certificate_key /etc/letsencrypt/live/dedalo.example.org/privkey.pem;
 	ssl_protocols       TLSv1.2 TLSv1.3;
 
-	root /srv;                      # THE ROOT RULE — see above
 	disable_symlinks if_not_owner;  # a link to a file another account owns is never served
 	# Request bodies: the engine's caps + headroom (see the table above). 9m for
 	# everything; an API multipart upload is moved to its own location (288m).

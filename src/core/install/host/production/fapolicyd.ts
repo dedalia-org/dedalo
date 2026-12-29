@@ -33,6 +33,7 @@ import {
 } from '../../../../../publication/host_agent/src/provision/fapolicyd_rules.ts';
 import type { HostCommand, HostCtx, HostPlanCtx } from '../contract.ts';
 import { executeCommands } from '../execute.ts';
+import { usesSrv } from '../layout.ts';
 import { hostRefuse } from '../refuse.ts';
 import { exec } from './common.ts';
 
@@ -97,7 +98,7 @@ export function fapolicydRulesText(ctx: HostPlanCtx): string {
 		name: fapolicydRulesName(ctx),
 		writer: `the Dedalo installer (instance ${ctx.paths.instance})`,
 		runtimes: [plannedRuntime()],
-		trees: [ctx.paths.instanceDir, ctx.paths.srv],
+		trees: [ctx.paths.instanceDir, ...(usesSrv(ctx.paths) ? [ctx.paths.srv] : [])],
 	});
 }
 

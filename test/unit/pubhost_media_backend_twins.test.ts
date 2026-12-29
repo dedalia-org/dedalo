@@ -32,7 +32,7 @@ import {
 	MEDIA_BACKEND_HOST,
 	MEDIA_RULES_FILE_PREFIX,
 } from '../../publication/host_agent/src/provision/render/web_include.ts';
-import { INSTALL_STATE_ROOT, webRootOf } from '../../src/core/install/host/layout.ts';
+import { INSTALL_STATE_ROOT } from '../../src/core/install/host/layout.ts';
 import { OS_ROWS } from '../../src/core/install/host/os_support.ts';
 import type { InstanceEntry } from '../../src/core/install/host/registry.ts';
 import {
@@ -42,8 +42,15 @@ import {
 	PUBLICATION_MEDIA_HOST,
 	PUBLICATION_RULES_FILE,
 } from '../../src/core/install/host/web/apache_backend.ts';
+import { HOST_VARIANTS, productionPlanCtx, REPO_ROOT } from '../helpers/install_host_scratch.ts';
 
-const MEDIA = '/srv/dedalo/twinx/dedalo/media';
+const MEDIA = '/home/ded_twinx/media';
+
+/** The paths of a planned install (the media's address is the installer's own). */
+const PLAN_PATHS = productionPlanCtx(
+	HOST_VARIANTS[0] as (typeof HOST_VARIANTS)[number],
+	REPO_ROOT,
+).paths;
 
 /** A registry entry as the work installer writes it (registry.ts InstanceEntry). */
 function registryEntry(instance: string, port: number): InstanceEntry {
@@ -138,7 +145,7 @@ describe('the publication agent and the work installer spell the media backend a
 					port: 650,
 					config: backendFiles(rulesDir).conf,
 					httpd: WORK_BACKEND_ROWS[family].httpd,
-					path: `/dedalo/${webRootOf(MEDIA).mediaDir}`,
+					path: `/dedalo/${PLAN_PATHS.mediaDir}`,
 				},
 			});
 			expect(BACKEND_UNIT_PATTERN.test(found?.backend.unit ?? '')).toBe(true);

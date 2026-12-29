@@ -237,8 +237,8 @@ function scratchHost(variant: HostVariant, spec: PlantSpec = {}): ScratchHost {
 }
 
 /** The hosting account's home, planted with its own files (owner 1500, 0750). */
-function hostingOwned(): [string, Owned][] {
-	const own = { owner: HOSTING.user, group: HOSTING.group };
+function hostingOwned(group: string = HOSTING.group): [string, Owned][] {
+	const own = { owner: HOSTING.user, group };
 	return [
 		['/home/drill.example.org', { ...own, mode: 0o750 }],
 		...HOSTING_DECOYS.map(([path, content]): [string, Owned] => [
@@ -320,9 +320,23 @@ function strictlyInside(path: string, dir: string): boolean {
 	return path.startsWith(`${dir}/`);
 }
 
+/**
+ * A command's words but for the media rules script's `--source`: root's script never opens
+ * that directory itself — it reads the files AS the service user (dedalo-media-rules.sh
+ * READER), the one media path a root command may name.
+ */
+function wordsButRuleSource(words: readonly string[]): string[] {
+	const script = words[0]?.endsWith('/dedalo-media-rules.sh') === true;
+	return words.filter(
+		(word, at) => !(script && words[at - 1] === '--source' && word.endsWith('/media')),
+	);
+}
+
 /** The paths a ROOT command names (mkdir/write path, or an exec word). */
 function rootPaths(command: HostCommand): string[] {
-	if (command.kind === 'exec') return command.as === 'instance' ? [] : [...command.argv];
+	if (command.kind === 'exec') {
+		return command.as === 'instance' ? [] : wordsButRuleSource(command.argv);
+	}
 	if (command.kind === 'mkdir') return command.as === 'instance' ? [] : [command.path];
 	return 'path' in command && typeof command.path === 'string' ? [command.path] : [];
 }
@@ -337,7 +351,7 @@ function rootInsideFolder(host: ScratchHost): string[] {
 		.map((word) => `Review: ${word}`);
 	const ran = loggedCommands(host.root)
 		.filter((line) => !line.replace(`${DIES_WITH_PARENT} `, '').startsWith('/usr/sbin/runuser -u '))
-		.filter((line) => line.split(' ').some((word) => strictlyInside(word, dir)))
+		.filter((line) => wordsButRuleSource(line.split(' ')).some((word) => strictlyInside(word, dir)))
 		.map((line) => `run: ${line}`);
 	return [...reviewed, ...ran];
 }
@@ -508,9 +522,10 @@ describe('(c) an EXISTING hosting account is used as it is — never created, ch
 		const { host, outcome } = await freshOn(
 			EL,
 			{ identity: HOSTING, owned: hostingOwned() },
-			HOSTING_ANSWERS,
+			// Media inside a home the web server could never reach (user_home_dir_t).
+			{ ...HOSTING_ANSWERS, media_path: `/srv/dedalo/${INSTANCE}/media` },
 		);
-		expect(outcome.result).toBe('complete');
+		expect(outcome.message).toBeNull();
 		const log = loggedCommands(host.root);
 		const specs = log
 			.filter((line) => line.startsWith('/usr/sbin/semanage fcontext -a -t var_lib_t '))
@@ -534,6 +549,169 @@ describe('(c) an EXISTING hosting account is used as it is — never created, ch
 		for (const line of inFolder)
 			expect(line.startsWith(`${asService(HOSTING)} /usr/sbin/restorecon `), line).toBe(true);
 		expect(relabels.filter((line) => / \/home(\/drill\.example\.org)?$/.test(line))).toEqual([]);
+	});
+});
+
+describe('what the web server serves from the install folder must be reachable (2026-12-29)', () => {
+	test('the same closed home installs with the media outside the folder; the code client closes it again', async () => {
+		const spec = { identity: HOSTING, owned: hostingOwned('users') };
+		const outside = { ...HOSTING_ANSWERS, media_path: `/srv/dedalo/${INSTANCE}/media` };
+		const fine = await freshOn(UBUNTU, spec, outside);
+		expect(fine.outcome.message).toBeNull();
+		expect(fine.outcome.result).toBe('complete');
+		const refused = await freshOn(UBUNTU, spec, { ...outside, client_source: 'code' });
+		expect(refused.outcome.result).toBe('refused');
+		expect(refused.outcome.message).toContain('cannot be entered by the web server');
+	});
+
+	test("nginx passes a home of its own group (site:www-data 0750); Apache's backend, not in it, does not", async () => {
+		const spec = { identity: HOSTING, owned: hostingOwned('www-data') };
+		expect((await freshOn(UBUNTU, spec, HOSTING_ANSWERS)).outcome.message).toBeNull();
+		const apache = await freshOn({ ...UBUNTU, web: 'apache' }, spec, HOSTING_ANSWERS);
+		expect(apache.outcome.message).toContain('cannot be entered by the web server');
+	});
+
+	test('media away from its default place: who makes each directory, and as what', async () => {
+		const rows: [string, PlantSpec, Record<string, unknown>, [string, string, number][]][] = [
+			[
+				'its own volume',
+				{},
+				{ media_path: '/mnt/volume/media' },
+				[
+					['/mnt/volume', 'root', 0o755],
+					['/mnt/volume/media', `ded_${INSTANCE}`, 0o750],
+				],
+			],
+			[
+				'deeper in the install folder',
+				{},
+				{ media_path: `/home/ded_${INSTANCE}/data/media` },
+				[
+					[`/home/ded_${INSTANCE}/data`, `ded_${INSTANCE}`, 0o750],
+					[`/home/ded_${INSTANCE}/data/media`, `ded_${INSTANCE}`, 0o750],
+				],
+			],
+			[
+				"beside the install folder, in the account's home",
+				{ identity: HOSTING, owned: hostingOwned() },
+				{ ...HOSTING_ANSWERS, media_path: `${HOSTING.home}/files/media` },
+				[
+					[`${HOSTING.home}/files`, HOSTING.user, 0o750],
+					[`${HOSTING.home}/files/media`, HOSTING.user, 0o750],
+				],
+			],
+		];
+		for (const [name, spec, extra, dirs] of rows) {
+			const run = await freshOn(UBUNTU, spec, extra);
+			expect(run.outcome.message, name).toBeNull();
+			for (const [path, owner, mode] of dirs) {
+				expect(statOf(run.host, path), path).toMatchObject({ owner, mode });
+				const mkdir = reviewCommands(frozenContext(run.host)).find(
+					(command) => command.kind === 'mkdir' && command.path === path,
+				) as { as?: string } | undefined;
+				// Root makes only what lies below no directory of the account's.
+				expect(mkdir?.as === 'instance', path).toBe(!path.startsWith('/mnt/'));
+			}
+		}
+	});
+
+	test('SELinux: a parent of the media labelled as a home, or not at all, is refused; a deeper media directory has its parents labelled', async () => {
+		const label = (path: string, type: string) => ({
+			match: `/usr/bin/stat -c %C ${path}`,
+			stdout: `system_u:object_r:${type}:s0\n`,
+		});
+		const home = await freshOn(
+			EL,
+			{
+				identity: HOSTING,
+				owned: hostingOwned(),
+			},
+			HOSTING_ANSWERS,
+		);
+		expect(home.outcome.result).toBe('refused');
+		expect(home.outcome.message).toContain(
+			`${HOSTING.home}, a parent of the media directory, has the SELinux label user_home_dir_t, which the web server may not pass through — use --media-path /srv/dedalo/${INSTANCE}/media`,
+		);
+		const volume = { owned: [['/mnt/vol', ROOT_0755] as [string, Owned]] };
+		const media = { media_path: '/mnt/vol/media' };
+		const unlabelled = await freshOn(
+			EL,
+			{ ...volume, responses: [label('/mnt/vol', 'unlabeled_t')] },
+			media,
+		);
+		expect(unlabelled.outcome.message).toContain('give it its label (restorecon /mnt/vol)');
+		const unread = await freshOn(
+			EL,
+			{ ...volume, responses: [{ match: '/usr/bin/stat -c %C /mnt/vol', exit: 1 }] },
+			media,
+		);
+		expect(unread.outcome.message).toContain('the SELinux label of /mnt/vol');
+		const fine = await freshOn(
+			EL,
+			{
+				...volume,
+				identity: { ...DEFAULT_IDENTITY, contexts: ['/mnt/vol/media(/.*)?'] },
+				responses: [label('/mnt/vol', 'mnt_t')],
+			},
+			media,
+		);
+		expect(fine.outcome.message).toBeNull();
+		const inHome = `/home/ded_${INSTANCE}/data`;
+		const contexts = [inHome, `${inHome}/media(/.*)?`];
+		const deep = await freshOn(
+			EL,
+			{ identity: { ...DEFAULT_IDENTITY, contexts } },
+			{ media_path: `/home/ded_${INSTANCE}/data/media` },
+		);
+		expect(deep.outcome.message).toBeNull();
+		expect(loggedCommands(deep.host.root)).toContain(
+			`${asService()} /usr/sbin/restorecon -F /home/ded_${INSTANCE}/data`,
+		);
+		// Beside the folder in the account's home: relabelled by the account, never by root.
+		const beside = await freshOn(
+			EL,
+			{
+				identity: { ...HOSTING, contexts: ['/home/drill\\.example\\.org/media(/.*)?'] },
+				owned: hostingOwned(),
+				responses: [label(HOSTING.home as string, 'httpd_sys_content_t')],
+			},
+			{ ...HOSTING_ANSWERS, media_path: `${HOSTING.home}/media` },
+		);
+		expect(beside.outcome.message).toBeNull();
+		const relabels = loggedCommands(beside.host.root).filter(
+			(line) => line.includes('restorecon') && line.includes(`${HOSTING.home}/`),
+		);
+		expect(relabels.length).toBeGreaterThan(3);
+		expect(relabels.filter((line) => !line.startsWith(asService(HOSTING)))).toEqual([]);
+	});
+
+	test('SELinux: an ADOPTED empty folder keeps its label too, so media inside it is refused', async () => {
+		const adopted = await freshOn(
+			EL,
+			{ owned: [['/srv/apps/a/dedalo', ROOT_0755]] },
+			{ ...CUSTOM_DIR },
+		);
+		expect(adopted.outcome.message).toContain('is inside the existing folder /srv/apps/a/dedalo');
+	});
+
+	test('SELinux: the code client is refused; media is refused in a folder that already exists, accepted in a new one', async () => {
+		const code = await freshOn(EL, {}, { client_source: 'code' });
+		expect(code.outcome.result).toBe('refused');
+		expect(code.outcome.message).toContain(
+			'client_source code cannot be used where SELinux is active',
+		);
+		const own = { owner: HOSTING.user, group: HOSTING.group, mode: 0o750 };
+		const spec = {
+			identity: HOSTING,
+			owned: [...hostingOwned(), [HOSTING.dir, own] as [string, Owned]],
+		};
+		const existing = await freshOn(EL, spec, HOSTING_ANSWERS);
+		expect(existing.outcome.result).toBe('refused');
+		expect(existing.outcome.message).toContain(
+			`the media directory ${HOSTING.dir}/media is inside the existing folder ${HOSTING.dir}`,
+		);
+		expect(existing.outcome.message).toContain(`--media-path /srv/dedalo/${INSTANCE}/media`);
+		expect((await freshOn(EL, {}, {})).outcome.result).toBe('complete');
 	});
 });
 
@@ -1054,6 +1232,88 @@ describe('(f) the install folder: created, adopted, used as it is — or refused
 		extra: Record<string, unknown>;
 		sentence: string;
 	}[] = [
+		{
+			name: 'an account home the web server cannot pass through, with the media inside it',
+			spec: () => ({ identity: HOSTING, owned: hostingOwned('users') }),
+			extra: HOSTING_ANSWERS,
+			sentence:
+				'/home/drill.example.org (drill.example.org:users, mode 0750) cannot be entered by the web server, which joins group drill.example.org and serves files below it — let it pass through (chmod o+x /home/drill.example.org: it can then be entered, not listed), or use --media-path /srv/dedalo/demo/media',
+		},
+		{
+			name: 'the same closed home, with the media beside the install folder',
+			spec: () => ({ identity: HOSTING, owned: hostingOwned('users') }),
+			extra: { ...HOSTING_ANSWERS, media_path: '/home/drill.example.org/media' },
+			sentence: '/home/drill.example.org (drill.example.org:users, mode 0750) cannot be entered',
+		},
+		{
+			name: 'an existing install folder closed to its own group',
+			spec: () => ({
+				identity: HOSTING,
+				owned: [
+					...hostingOwned(),
+					[HOSTING.dir, { owner: HOSTING.user, group: HOSTING.group, mode: 0o700 }],
+				],
+			}),
+			extra: HOSTING_ANSWERS,
+			sentence: `${HOSTING.dir} (drill.example.org:drill.example.org, mode 0700) cannot be entered by the web server, which joins group drill.example.org and serves files below it — let it pass through (chmod g+x ${HOSTING.dir}:`,
+		},
+		{
+			name: 'media inside a directory another web site serves',
+			spec: () => ({
+				responses: [
+					{
+						match: '/usr/sbin/nginx -T',
+						stdout:
+							'# configuration file /etc/nginx/sites-enabled/default:\nserver {\n\tlisten 80;\n\tserver_name other.example.org;\n\troot /var/www/html;\n}\n',
+					},
+				],
+				files: new Map([['/usr/sbin/nginx', '']]),
+			}),
+			extra: { media_path: '/var/www/html/media' },
+			sentence:
+				'media directory /var/www/html/media is inside /var/www/html, which /etc/nginx/sites-enabled/default serves to the web — choose a folder outside every site root',
+		},
+		{
+			name: "a media volume's parent others may write",
+			spec: () => ({ owned: [['/srv/shared', { ...ROOT_0755, mode: 0o777 }]] }),
+			extra: { media_path: '/srv/shared/media' },
+			sentence: `/srv/shared (a parent of the media directory) is writable by an account other than root or ded_${INSTANCE} — it could replace the media directory; fix its owner or mode first`,
+		},
+		{
+			name: "media below root's folder in the account's home (root never works there, the account cannot)",
+			spec: () => ({
+				identity: HOSTING,
+				owned: [...hostingOwned(), ['/home/drill.example.org/app', ROOT_0755]],
+			}),
+			extra: { ...HOSTING_ANSWERS, media_path: '/home/drill.example.org/app/media' },
+			sentence: `/home/drill.example.org/app is not writable by ${HOSTING.user}, and one of its parents is ${HOSTING.user}'s — the installer cannot make the media directory`,
+		},
+		{
+			name: 'an existing media directory: never told to delete it',
+			spec: () => ({
+				identity: HOSTING,
+				owned: [
+					...hostingOwned(),
+					[`${HOSTING.home}/media`, { owner: HOSTING.user, group: HOSTING.group, mode: 0o750 }],
+				],
+			}),
+			extra: { ...HOSTING_ANSWERS, media_path: `${HOSTING.home}/media` },
+			sentence: `${HOSTING.home}/media already exists — the installer creates the media directory itself and never takes over an existing one. Do not delete it: move it aside`,
+		},
+		{
+			name: "media inside another instance's media directory",
+			spec: () => ({
+				files: new Map([
+					[
+						'/var/lib/dedalo-install/instances/other.json',
+						`${JSON.stringify({ instance: 'other', user: 'ou', group: 'og', install_dir: '/home/ou', backup_dir: '/home/ou/backups', media: '/mnt/v/media' })}\n`,
+					],
+				]),
+			}),
+			extra: { media_path: '/mnt/v/media/demo/media' },
+			sentence:
+				"media directory /mnt/v/media/demo/media overlaps instance other's folder /mnt/v/media (inside it) — choose a folder of its own",
+		},
 		{
 			name: "another account's non-empty folder",
 			spec: () => ({
@@ -1757,7 +2017,7 @@ describe('(h) a resume after a later step failed is accepted — the frozen dige
 		},
 		{
 			name: "an existing account's primary group (named apart from it)",
-			spec: () => ({ identity: PANEL, owned: hostingOwned() }),
+			spec: () => ({ identity: PANEL, owned: hostingOwned(PANEL.group) }),
 			extra: HOSTING_ANSWERS,
 			group: 'psacln',
 		},

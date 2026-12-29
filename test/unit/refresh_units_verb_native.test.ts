@@ -369,7 +369,7 @@ describe('RCD-04: the --refresh-units verb runs only from a verified, root-owned
 			'/bin/sh',
 			join(scene.stage, 'deploy/dedalo-media-rules.sh'),
 			'--source',
-			`/srv/dedalo/${INSTANCE}/dedalo/media`,
+			`/home/ded_${INSTANCE}/media`,
 			'--dest',
 		];
 		expect(scene.calls).toEqual([

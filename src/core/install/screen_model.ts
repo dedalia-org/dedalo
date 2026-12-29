@@ -63,6 +63,7 @@ import {
 	toponymyMissing,
 } from './install_plan.ts';
 import {
+	CLIENT_SOURCES,
 	canonicalPublicHost,
 	DEFAULT_PUBLIC_PROTOCOL,
 	ENGINE_DEFAULT_PROTOCOL,
@@ -271,6 +272,7 @@ const DEVELOPER_HOST_KEYS: Readonly<Record<string, string>> = Object.freeze({
 	letsencrypt_email: NO_HOST_STEPS,
 	db_mode: NO_HOST_STEPS,
 	backup_dir: NO_HOST_STEPS,
+	client_source: NO_HOST_STEPS,
 	image_source: NO_HOST_STEPS,
 	image_repository: NO_HOST_STEPS,
 	image_version: NO_HOST_STEPS,
@@ -281,6 +283,7 @@ const STACK_PRODUCTION_KEYS: Readonly<Record<string, string>> = Object.freeze({
 	web_server: 'the stack runs its own nginx container',
 	db_mode: 'the stack runs its own PostgreSQL container',
 	backup_dir: NOT_PRODUCTION,
+	client_source: NOT_PRODUCTION,
 });
 
 /**
@@ -614,6 +617,7 @@ const VISIBILITY: readonly VisibilityRule[] = Object.freeze<VisibilityRule[]>([
 			'media_access_mode',
 			'db_mode',
 			'web_server',
+			'client_source',
 			'backup_dir',
 			'install_dir',
 			'service_user',
@@ -1233,6 +1237,9 @@ function servicesScreen(ctx: Ctx, frame: Frame): Screen {
 			ask(ctx, 'services', 'unix_socket', 'text', { emptyAllowed: true }),
 			ask(ctx, 'services', 'media_access_mode', 'choice', {
 				options: vocabularyOptions(MEDIA_ACCESS_MODE_OPTIONS, OPTION_TEXT.media_access_mode),
+			}),
+			ask(ctx, 'services', 'client_source', 'choice', {
+				options: vocabularyOptions(CLIENT_SOURCES, OPTION_TEXT.client_source),
 			}),
 			ask(ctx, 'services', 'backup_dir', 'text'),
 		]),
@@ -2266,6 +2273,10 @@ function hostLines(a: InstallAnswers, input: ScreenModelInput): ReviewLine[] {
 		}),
 		{ label: REVIEW_TEXT.certificate, value: certificateValue(a) },
 		...when(a.route === 'production', { label: REVIEW_TEXT.backups, value: a.backup_dir }),
+		...when(a.route === 'production', {
+			label: REVIEW_TEXT.clientSource,
+			value: OPTION_TEXT.client_source[a.client_source]?.label ?? a.client_source,
+		}),
 	];
 }
 

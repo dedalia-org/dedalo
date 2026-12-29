@@ -288,7 +288,9 @@ and rule A as its own default (RCX-096). A plain-prefix location loses to any re
 the server declares, so the old shape — plain-prefix rule A beside a sibling rule B — let an
 operator's `location ~* \.(jpg|mp4)$ { expires 30d; }` serve masters and unpublished files
 straight from the server root. A `^~` stops nginx searching SIBLING regexes; regexes nested
-inside it are still evaluated, first match wins.
+inside it are still evaluated, first match wins. It carries `alias "<MEDIA_PATH>/"`, which
+the nested locations inherit (TEMPLATE_VERSION 12, 2026-12-29): the media may be in any
+folder and the site has no `root` that would give the folders beside it an address.
 
 `'off'` writes the **hardening-only** template. It must NEVER unlink the files: the media
 root is full of user-uploaded files, and an `.htaccess`-less media dir is one where Apache
