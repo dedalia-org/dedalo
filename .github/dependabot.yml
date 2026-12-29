@@ -118,8 +118,8 @@ updates:
   #
   # ONE DIGEST, ONE UPDATER — THE HAZARD THIS ENTRY CREATES. Dependabot does NOT update
   # `services:`/`container:` images inside .github/workflows/ (dependabot-core#5819, still
-  # open), so while .github/workflows/db.yml ALSO spells the pgvector digest (its `db` and
-  # `instance` services), this entry bumps ONE copy of a pin that must be the same bytes on
+  # open), so while .github/workflows/db.yml ALSO spells the pgvector digest (its `db_part` and
+  # `instance_part` services), this entry bumps ONE copy of a pin that must be the same bytes on
   # the runner and on the Mac — `ci:local` would then judge against a different Postgres
   # than the hosted tier, the exact drift the stack exists to remove. The structural answer
   # is a single source: the hosted jobs start pgvector FROM ci/compose.yml (the tiers are

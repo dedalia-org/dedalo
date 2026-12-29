@@ -2,7 +2,7 @@
 #
 # CLIENT GATE — run the client's browser suite.
 #
-# EXECUTING HOME: scripts/ci/instance_tier.sh, stage 1 — the `instance` job of
+# EXECUTING HOME: scripts/ci/instance_tier.sh, stage 1 — the `instance_part` jobs of
 # .github/workflows/db.yml, on every PR and every push to master/v7 (P0-1
 # residual, 2026-09-02). Until then this script was invoked only from
 # .github/workflows-selfhosted/nightly.yml, which GitHub does not execute on the

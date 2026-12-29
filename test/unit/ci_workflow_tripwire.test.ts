@@ -2048,7 +2048,7 @@ describe('CI workflow tripwire', () => {
 		const workflowPins = allWorkflows.flatMap(({ rel, src }) =>
 			digestsIn(src).map((digest) => ({ rel, digest })),
 		);
-		// Guards the guard: db.yml's `db` and `instance` services are the copies this
+		// Guards the guard: db.yml's `db_part` and `instance_part` services are the copies this
 		// rule exists for — zero found means the scan went blind, not that all agree.
 		expect(
 			workflowPins.length,
@@ -2470,7 +2470,7 @@ describe('CI workflow tripwire', () => {
 			`jobs:\n  ${name}:\n    container:\n      image: x\n      # note\n      options: ${options}\n    steps:\n      - run: true\n`;
 		expect(dbJobOptions(job('db_part', '--user 1001 --pid=host'))).toContain('--pid=host');
 		expect(dbJobOptions(job('db_part', '--user 1001'))).not.toContain('--pid=host');
-		expect(dbJobOptions(job('instance', '--user 1001 --pid=host'))).toBeNull();
+		expect(dbJobOptions(job('instance_part', '--user 1001 --pid=host'))).toBeNull();
 
 		const options = dbJobOptions(read('.github/workflows/db.yml'));
 		expect(options, 'db.yml has a `db_part:` job with container options').not.toBeNull();
@@ -2501,7 +2501,7 @@ describe('CI workflow tripwire', () => {
 		const HOSTED: Record<string, [string, string]> = {
 			hermetic: ['.github/workflows/ci.yml', 'hermetic'],
 			db: ['.github/workflows/db.yml', 'db_part'],
-			instance: ['.github/workflows/db.yml', 'instance'],
+			instance: ['.github/workflows/db.yml', 'instance_part'],
 		};
 		expect(Object.keys(HOSTED).sort()).toEqual(TIERS.map((tier) => tier.id).sort());
 		for (const tier of TIERS) {
@@ -4015,9 +4015,9 @@ for a in "$@"; do case "$a" in *:/cfg:ro) cat "\${a%:/cfg:ro}/gitleaks.toml" >> 
 	 * numbers; it does NOT prove a cap fits the work (a tier can outgrow a cap
 	 * while this stays green) and it must not stop a measured re-pin DOWN after
 	 * sharding. The values (owner ruling 2026-12-28: a cap leaves a wide margin):
-	 * db_part 300 (the whole tier in one job took 99 to 130 min; a part has not been
-	 * measured on GitHub yet), instance 240
-	 * (complete runs took 48 to 63 min; the 2026-11-04 run was cancelled at 60). A re-pin changes the number
+	 * db_part 300 (the whole tier in one job took 99 to 130 min; its parts 8 to 23),
+	 * instance_part 240
+	 * (the whole tier in one job took 48 to 63 min; the 2026-11-04 run was cancelled at 60). A re-pin changes the number
 	 * HERE with its measurement; the fit itself is the run's `TOOK` lines.
 	 */
 	test('the suite-building tier caps are pinned to their measured values', () => {
@@ -4029,8 +4029,8 @@ for a in "$@"; do case "$a" in *:/cfg:ro) cat "\${a%:/cfg:ro}/gitleaks.toml" >> 
 			'db_part job timeout-minutes — complete 2-bin runs took 99 to 130 min; 300 is the current cap',
 		).toBe(300);
 		expect(
-			workflow.jobs.instance?.['timeout-minutes'],
-			'instance job timeout-minutes — complete runs took 48 to 63 min; 240 is the current cap',
+			workflow.jobs.instance_part?.['timeout-minutes'],
+			'instance_part job timeout-minutes — complete runs of the whole tier took 48 to 63 min; 240 is the current cap',
 		).toBe(240);
 	});
 });

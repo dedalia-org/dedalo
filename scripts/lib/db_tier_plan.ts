@@ -124,7 +124,7 @@ export function planFaults(
 
 /**
  * Leave the unit-tier files that REPORTED in $DEDALO_CI_DB_RAN_OUT, one per line, when the
- * key is set (db.yml). scripts/db_parts_total.sh adds the parts' lists up: what ran,
+ * key is set (db.yml). scripts/ci_parts_total.sh adds the parts' lists up: what ran,
  * not what was planned.
  */
 export function noteRan(files: readonly string[]): void {

@@ -5,7 +5,7 @@
 #
 # PRIVATE-MIRROR DUPLICATE (2026-09-02). Every step here has an executing hosted
 # twin on the public repo — the suite via the unit and parity tiers of
-# .github/workflows/db.yml `db`, the client gate via its `instance` job — and
+# .github/workflows/db.yml `db_part`, the client gate via its `instance_part` jobs — and
 # test/unit/tier_wiring_tripwire.test.ts holds that mapping. What this file adds
 # that a hosted runner cannot: the test/integration MariaDB legs, which skip
 # loudly without DEDALO_DIFFUSION_DB_*, actually RUN here.

@@ -24,7 +24,8 @@
 #
 # TWO TIERS, ONE SERVICE SHAPE (2026-09-02, P0-1 residual; plus the light `dedupe`
 # gate of 2026-09-26, see CONCURRENCY below). `db_part` runs the in-process
-# gates, one part per job, and `db` is their verdict; `instance` runs the gates that BOOT A REAL SERVER over the wire — the
+# gates, one part per job, and `db` is their verdict; `instance_part`, with its verdict
+# `instance`, runs the gates that BOOT A REAL SERVER over the wire — the
 # browser client suite and the two code-update drills (scripts/ci/instance_tier.sh).
 # Those three commands were invoked only from .github/workflows-selfhosted/, which
 # GitHub does not execute on a public repo, so they ran on NO CI. A second job
@@ -253,11 +254,13 @@ jobs:
     # THE DB TIER'S VERDICT: every part green, and together they ran every unit-tier file once.
     # It keeps the name `db`, the check this tier has always reported.
     needs: [dedupe, db_part]
-    if: ${{ !cancelled() && (github.event_name != 'push' || needs.dedupe.result != 'success' || needs.dedupe.outputs.skip != 'true') }}
+    # always(), where a tier says !cancelled(): a run cancelled by hand must end red here, and a
+    # skipped job passes a required check.
+    if: ${{ always() && (github.event_name != 'push' || needs.dedupe.result != 'success' || needs.dedupe.outputs.skip != 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      # `!cancelled()` runs this job after a red part too, so it asks.
+      # `always()` runs this job after a red part too, so it asks.
       - name: Every part is green
         env:
           PARTS: ${{ needs.db_part.result }}
@@ -272,9 +275,14 @@ jobs:
           path: /tmp/dedalo_db_parts
 
       - name: The parts add up to the whole tier
-        run: bash scripts/db_parts_total.sh /tmp/dedalo_db_parts
+        run: bash scripts/ci_parts_total.sh db /tmp/dedalo_db_parts
 
-  instance:
+  instance_part:
+    # ONE PART OF THE INSTANCE TIER PER JOB (2026-12-29). In one job the tier took 56 min
+    # (4fbeee1aec): the crawl 22, the tools at phone width 17, every other stage 12, the setup
+    # 4. Each part has its own Postgres and builds its own suite database, so a red repeats
+    # one part. The parts are instance_tier.sh's (DEDALO_CI_INSTANCE_PART); `instance` below
+    # adds up the stages that ran.
     needs: dedupe
     if: ${{ !cancelled() && (github.event_name != 'push' || needs.dedupe.result != 'success' || needs.dedupe.outputs.skip != 'true') }}
     runs-on: ubuntu-latest
@@ -292,7 +300,13 @@ jobs:
     # next complete run's `== instance_tier: TOOK` lines settle it: if the crawl
     # is far past 1170s, shard or fix the page-level stall before re-pinning.
     # 2026-12-28 → 240 (owner ruling: a cap leaves a wide margin): c12605eb51 took 60 min.
+    # Set for the whole tier in one job; kept for a part (a cap leaves a wide margin).
     timeout-minutes: 240
+    strategy:
+      # A red part never cancels the others: every part reports.
+      fail-fast: false
+      matrix:
+        part: [crawl, phone, rest]
     # THE CI IMAGE (ci/image.json — scripts/lib/ci_image.ts), the one ci:local and GitLab
     # run: bun = .bun-version, pg18 client, Chromium, media tools, git. As uid 1001, the
     # runner user that owns the mounted workspace — never root, which defeats the
@@ -304,6 +318,8 @@ jobs:
     # scripts default DB_HOST to 127.0.0.1 — hosted_env.sh — and honour this).
     env:
       DB_HOST: postgres
+      DEDALO_CI_INSTANCE_PART: ${{ matrix.part }}
+      DEDALO_CI_INSTANCE_RAN_OUT: /tmp/dedalo_instance_part/ran-${{ matrix.part }}.txt
 
     services:
       postgres:
@@ -344,5 +360,42 @@ jobs:
           zipinfo -h >/dev/null 2>&1 || unzip -v | head -1
           git --version
 
-      - name: Instance tier (build the suite database + client/phone/crawl + drills)
+      - name: Instance tier (build the suite database, run this part)
         run: bash scripts/ci/instance_tier.sh
+
+      # The stages that reported in this part, for `instance` (as db_part's list, for `db`).
+      - name: Keep the list of stages that ran
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: instance-part-${{ matrix.part }}
+          path: ${{ env.DEDALO_CI_INSTANCE_RAN_OUT }}
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30
+
+  instance:
+    # THE INSTANCE TIER'S VERDICT: every part green, and together they ran every stage once.
+    # It keeps the name `instance`, the check this tier has always reported.
+    needs: [dedupe, instance_part]
+    # always(), where a tier says !cancelled(): a run cancelled by hand must end red here, and a
+    # skipped job passes a required check.
+    if: ${{ always() && (github.event_name != 'push' || needs.dedupe.result != 'success' || needs.dedupe.outputs.skip != 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      # `always()` runs this job after a red part too, so it asks.
+      - name: Every part is green
+        env:
+          PARTS: ${{ needs.instance_part.result }}
+        run: '[ "$PARTS" = success ] || { echo "instance_part: $PARTS"; exit 1; }'
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: The parts' lists
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: instance-part-*
+          path: /tmp/dedalo_instance_parts
+
+      - name: The parts add up to the whole tier
+        run: bash scripts/ci_parts_total.sh instance /tmp/dedalo_instance_parts
