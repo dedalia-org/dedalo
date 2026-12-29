@@ -801,6 +801,7 @@ describe.if(DB_READY)('a sign inside a text, a star under `!=`', () => {
 		"'Zzsign' rock 'n' roll",
 		'zzsign Tesoro Dinar * RIC 25',
 		"zzsign ceca 'Ro*ma' bronce",
+		'zzsign Cota =*A*B* final',
 	] as const;
 	const FIRST = 932291;
 	/** `offset` 0: the titled records; 10: the records whose related record they are. */
@@ -856,7 +857,7 @@ describe.if(DB_READY)('a sign inside a text, a star under `!=`', () => {
 	test('RDA-657: a sign glued to a word, or at the start of the text, is still the operator', async () => {
 		const split = { q_split: true }; // the one family that reads a text as words
 		expect(await ask('test52', 'zzsign museo -nacional', split)).toEqual(both(4));
-		expect((await ask('test52', '- museo', split)).own).toEqual([1, 2, 3, 5, 6, 7, 8]);
+		expect((await ask('test52', '- museo', split)).own).toEqual([1, 2, 3, 5, 6, 7, 8, 9]);
 	});
 
 	test('RDA-667: `!=` with stars excludes exactly what the same text with `=` finds', async () => {

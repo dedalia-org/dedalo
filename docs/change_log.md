@@ -13,7 +13,15 @@ shape by the id under which the source tree records each one
 
 ## Unreleased
 
-Nothing yet — no change note has been recorded since the last release.
+Merged since the last release; these ship with the next one.
+
+### For users
+
+#### Fixed
+
+- **A record is found by its own title when a word of it starts with a sign and holds stars.**
+
+    Searching for a title such as `Cota =*A*B* final` did not find the record that has it: the stars around the word were read as a wildcard, and one star of the text was dropped. Now the word is searched as it is written, except for the stars at its end.
 
 ## 7.0.0-rc.1 — 2026-12-27
 

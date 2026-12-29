@@ -274,7 +274,7 @@ function restorePreInstallEnv(state: InstallState, barrier: DirectoryBarrier): s
 
 /**
  * A staged copy of the secrets a killed persist run can leave: the durable
- * door's temp sibling of `.env` or of a `.env.bak.*` (`<name>.tmp-<base36>`,
+ * door's temp sibling of `.env` or of a `.env.bak.*` (`<name>.tmp-<8 hex>`,
  * core/files/temp_path.ts), or the pre-2026-10-21 `.env.tmp.<pid>`.
  */
 function isStagedEnvCopy(name: string): boolean {

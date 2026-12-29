@@ -520,7 +520,8 @@ async function translate_run(data) {
 	const model = options.model;
 	const engine_name = model.name;
 
-	const handler = SHAPE_HANDLERS[model.shape];
+	// an own key only: 'constructor' is no shape
+	const handler = Object.hasOwn(SHAPE_HANDLERS, model.shape) ? SHAPE_HANDLERS[model.shape] : null;
 	if (!handler) {
 		post({
 			status: 'error',

@@ -142,7 +142,10 @@ describe('every answer of the docs surface is under a this-origin-only policy', 
 
 /** The inline (src-less) scripts of a page. */
 function inlineScripts(page: string): string[] {
-	return [...page.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((match) => match[1]!);
+	// any case, any attribute: an inline script written another way still counts as one
+	return [...page.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script[^>]*>/gi)]
+		.filter((match) => !/\ssrc\s*=/i.test(match[1]!))
+		.map((match) => match[2]!);
 }
 
 describe("the renderers' own network defaults are switched off in the options the page really passes", () => {

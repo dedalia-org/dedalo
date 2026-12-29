@@ -1715,7 +1715,7 @@ describe('a docker run: the compose env, the end of the run, the driver hands /c
 			const proc = Bun.spawnSync([
 				'bash',
 				'-c',
-				`${local.replace(/^perl -e /, 'perl -e ')} bash -c 'umask 022; mkdir -p ${owned}; echo x > ${owned}/f.log; exit 3'`,
+				`${local} bash -c 'umask 022; mkdir -p ${owned}; echo x > ${owned}/f.log; exit 3'`,
 			]);
 			expect(proc.exitCode, proc.stderr.toString()).toBe(3);
 			expect(statSync(owned).mode & 0o777).toBe(0o777);

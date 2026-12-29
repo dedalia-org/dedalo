@@ -344,7 +344,7 @@ const AD_HOC_TEMP_EXEMPT: Record<string, AdHocTempExemption> = {
 		reason:
 			'RECEIVE-side scratch, not a derivative: `${chunkIndex}.part` names the pieces of a resumable upload, which must be addressable by index across requests, and the `.tmp` is the meta.json publish. Nothing here is produced by a media binary, so there is no output contract and no sequence split to sweep',
 		spellings: [
-			'${Math.random().toString(16).slice(2, 10)}.tmp',
+			'${randomHex()}.tmp',
 			'${parsed.chunkIndex}.part',
 			'${i}.part',
 			'${i}.part',

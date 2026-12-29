@@ -90,9 +90,18 @@ function splitFreeWords(q: string): string[] {
 		.filter((word) => word !== '');
 	return words.map((word, index) => {
 		if (isLiteralQ(word)) return `+${word}`;
-		// (a star that ends such a sign would anchor it: `!*` goes out as the text `!`)
-		return index > 0 && SIGN_WORD.test(word) ? `+${word.replace('*', '')}` : word;
+		return index > 0 && SIGN_WORD.test(word) ? `+${withoutEndStars(word)}` : word;
 	});
+}
+
+/**
+ * A sign word without the stars that end it: they would anchor it (`!*` goes out as the
+ * text `!`). A star inside it (`=*A*B`) is its text.
+ */
+function withoutEndStars(word: string): string {
+	let end = word.length;
+	while (end > 0 && word[end - 1] === '*') end -= 1;
+	return word.slice(0, end);
 }
 
 /**

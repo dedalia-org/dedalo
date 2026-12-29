@@ -28,7 +28,9 @@ import {
 	closeSync,
 	existsSync,
 	constants as FS,
+	fstatSync,
 	linkSync,
+	lstatSync,
 	openSync,
 	readFileSync,
 	renameSync,
@@ -36,7 +38,6 @@ import {
 	statSync,
 	writeSync,
 } from 'node:fs';
-import { readFile, stat } from 'node:fs/promises';
 import { basename } from 'node:path';
 import { config } from '../../config/config.ts';
 import { envSnapshot } from '../../config/env.ts';
@@ -565,16 +566,21 @@ function isDeadPid(pid: number): boolean {
 	return (probePidError(pid) as NodeJS.ErrnoException | null)?.code === 'ESRCH';
 }
 
-async function tryReadLockMeta(
-	lockPath: string,
-): Promise<{ mtimeMs: number; pidText: string } | null> {
+/** The lock file opened for judging, or null: an unreadable or vanished lock cannot be proven stale. */
+function tryOpenLock(lockPath: string): number | null {
 	try {
-		const [st, pidText] = await Promise.all([stat(lockPath), readFile(lockPath, 'utf8')]);
-		return { mtimeMs: st.mtimeMs, pidText };
+		return openSync(lockPath, FS.O_RDONLY | FS.O_NOFOLLOW | FS.O_NONBLOCK);
 	} catch {
 		// swallow:probe unreadable or vanished lock cannot be proven stale
 		return null;
 	}
+}
+
+/** Is the file at `path` the one open as `fd`? (An open file keeps its inode number: no other takes it.) */
+function isSameFile(fd: number, path: string): boolean {
+	const opened = fstatSync(fd);
+	const named = lstatSync(path, { throwIfNoEntry: false });
+	return named?.ino === opened.ino && named.dev === opened.dev;
 }
 
 /** This process, as a build lock names it: a pid alone comes back (a container's server is always pid 1). */
@@ -585,12 +591,10 @@ function heldByAnEarlierSelf(holderPid: number, bootId: string | undefined): boo
 	return holderPid === process.pid && bootId !== BUILD_BOOT_ID;
 }
 
-/** Whether a stale build lock should be reclaimed before refusing busy. */
-async function isBuildLockStale(lockPath: string, maxAgeMs: number): Promise<boolean> {
-	const meta = await tryReadLockMeta(lockPath);
-	if (meta === null) return false;
-	const staleByAge = Date.now() - meta.mtimeMs > maxAgeMs;
-	const [pidLine = '', bootId] = meta.pidText.split('\n');
+/** Whether the open build lock is stale: its age and its holder, both read from the one file. */
+function isBuildLockStale(lockFd: number, maxAgeMs: number): boolean {
+	const staleByAge = Date.now() - fstatSync(lockFd).mtimeMs > maxAgeMs;
+	const [pidLine = '', bootId] = readFileSync(lockFd, 'utf8').split('\n');
 	const holderPid = Number.parseInt(pidLine.trim(), 10);
 	if (heldByAnEarlierSelf(holderPid, bootId)) return true;
 	return staleByAge || isDeadPid(holderPid);
@@ -605,23 +609,75 @@ function concurrentBuildRefusal(filePath: string, lockPath: string): DedaloError
 	});
 }
 
+/** Put back a lock that was not the judged one; one laid meanwhile stays. Without hard links it is renamed. */
+function putLockBack(aside: string, lockPath: string): void {
+	try {
+		linkSync(aside, lockPath);
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === 'EEXIST') return;
+		renameSync(aside, lockPath);
+	}
+}
+
+/**
+ * Take the judged lock away: moved aside first, removed only if it is still the file that
+ * was judged. Two builds that find one stale lock would otherwise both go on: the second
+ * removed the lock the first had just laid. That lock is put back, and this build refused.
+ */
+function removeJudgedLock(lockFd: number, lockPath: string): boolean {
+	const aside = `${lockPath}.${randomUUID()}.stale`;
+	try {
+		renameSync(lockPath, aside);
+	} catch (error) {
+		// another build is reclaiming it right now: that one goes on, this one is refused
+		if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+		throw error;
+	}
+	try {
+		if (isSameFile(lockFd, aside)) return true;
+		putLockBack(aside, lockPath);
+		return false;
+	} finally {
+		rmSync(aside, { force: true });
+	}
+}
+
+/** Reclaim the lock at `lockPath` if it is stale. `judged` is the gates' seam: another build acting right after. */
+function reclaimStaleBuildLock(lockPath: string, judged?: () => void): boolean {
+	const lockFd = tryOpenLock(lockPath);
+	if (lockFd === null) return false;
+	try {
+		if (!isBuildLockStale(lockFd, BUILD_LOCK_STALE_MS)) return false;
+		judged?.();
+		return removeJudgedLock(lockFd, lockPath);
+	} finally {
+		closeSync(lockFd);
+	}
+}
+
+/** Remove this build's lock — only its own: past BUILD_LOCK_STALE_MS another build may have reclaimed it. */
+function releaseBuildLock(lockFd: number, lockPath: string): void {
+	try {
+		if (isSameFile(lockFd, lockPath)) rmSync(lockPath, { force: true });
+	} finally {
+		closeSync(lockFd);
+	}
+}
+
 /** Reclaim a stale lock on the first EEXIST attempt; throw on any non-recoverable collision. */
-async function handleBuildLockCollision(
+function handleBuildLockCollision(
 	error: unknown,
 	attempt: number,
 	buildLockPath: string,
 	filePath: string,
-): Promise<void> {
+): void {
 	if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-	if (attempt === 0 && (await isBuildLockStale(buildLockPath, BUILD_LOCK_STALE_MS))) {
-		rmSync(buildLockPath, { force: true });
-		return;
-	}
+	if (attempt === 0 && reclaimStaleBuildLock(buildLockPath)) return;
 	throw concurrentBuildRefusal(filePath, buildLockPath);
 }
 
 /** SEC7-217: serialize concurrent builds per target filePath via exclusive lockfile. */
-async function acquireBuildLock(buildLockPath: string, filePath: string): Promise<number> {
+function acquireBuildLock(buildLockPath: string, filePath: string): number {
 	for (let attempt = 0; attempt < 2; attempt++) {
 		try {
 			const lockFd = openSync(
@@ -633,7 +689,7 @@ async function acquireBuildLock(buildLockPath: string, filePath: string): Promis
 			return lockFd;
 		} catch (error) {
 			// swallow:probe EEXIST checks stale lock before retrying or refusing
-			await handleBuildLockCollision(error, attempt, buildLockPath, filePath);
+			handleBuildLockCollision(error, attempt, buildLockPath, filePath);
 		}
 	}
 	throw concurrentBuildRefusal(filePath, buildLockPath);
@@ -718,7 +774,7 @@ export async function buildVersionFromGit(options: {
 	const orphan = identity !== null && existsSync(filePath);
 	provisionReleaseDirOrRefuse(targetDir);
 	const buildLockPath = `${filePath}.build.lock`;
-	const lockFd = await acquireBuildLock(buildLockPath, filePath);
+	const lockFd = acquireBuildLock(buildLockPath, filePath);
 	try {
 		const digest = await stageAndPublishRelease(gitDir, ref, filePath, identity, orphan);
 		const archiveName = basename(filePath);
@@ -737,10 +793,9 @@ export async function buildVersionFromGit(options: {
 			},
 		);
 	} finally {
-		closeSync(lockFd);
-		rmSync(buildLockPath, { force: true });
+		releaseBuildLock(lockFd, buildLockPath);
 	}
 }
 
 /** For the gates (engineering/CONVENTIONS.md §3). */
-export const __test = { acquireBuildLock };
+export const __test = { acquireBuildLock, reclaimStaleBuildLock, releaseBuildLock };

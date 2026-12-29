@@ -1,6 +1,6 @@
 /**
  * THE TEMP-SIBLING NAME of every temp+rename write outside the media tree
- * (diffusion's atomicWriteFile, tool_export's export store): `<final>.tmp-<base36>`
+ * (diffusion's atomicWriteFile, tool_export's export store): `<final>.tmp-<8 hex>`
  * in the SAME directory — same filesystem, so the rename is atomic. A kernel
  * helper so neither subsystem imports the other's internals for it; tool_export's
  * sweep recognizes a leftover with isTempSibling below — the ONE definition of
@@ -9,12 +9,12 @@
  * (core/media/atomic.ts tempSibling: ImageMagick infers the format from it).
  */
 
+import { randomUUID } from 'node:crypto';
 import { rename, rm, writeFile } from 'node:fs/promises';
 
 /** A sibling temp path for `finalPath` (same dir ⇒ same filesystem ⇒ atomic rename). */
 export function tempPathFor(finalPath: string): string {
-	const random = Math.random().toString(36).slice(2, 10);
-	return `${finalPath}.tmp-${random}`;
+	return `${finalPath}.tmp-${randomUUID().slice(0, 8)}`;
 }
 
 /** The suffix tempPathFor appends; kept next to it so the two cannot drift. */

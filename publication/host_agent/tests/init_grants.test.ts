@@ -524,7 +524,7 @@ describe('applying the printed statements: SELECT survives on every needed datab
 				expect([...rows.values()].some((row) => row.grantOption)).toBe(false);
 				expect(PROBES.filter((name) => !wanted.includes(name) && reads(rows, name))).toEqual([]);
 				// And the screen is then right about it: asked again, MariaDB's answer is read-only.
-				const after = [...rows].map(([object, row]) => to(`${[...row.privileges].join(', ')} ON ${object}`).replaceAll('\\', '\\'));
+				const after = [...rows].map(([object, row]) => to(`${[...row.privileges].join(', ')} ON ${object}`));
 				expect(grantExcess(parseGrants([USAGE, ...after].join('\n')), wanted)).toEqual([]);
 			}
 		});

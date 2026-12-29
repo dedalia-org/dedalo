@@ -467,7 +467,7 @@ function claimStagedName(dir: string, proposal: string, sourcePath: string, key 
 	// Last resort when a user really has a thousand same-named staged files: a
 	// random discriminator, still inside the safe segment charset.
 	for (let n = 0; n < 8; n++) {
-		candidates.push(`${stem}-${Math.random().toString(16).slice(2, 10)}${key}${suffix}`);
+		candidates.push(`${stem}-${randomHex()}${key}${suffix}`);
 	}
 	// Sticky: once link(2) is known unsupported here, every later candidate takes
 	// the reservation path directly instead of paying a failing syscall each time.
@@ -523,10 +523,15 @@ interface UploadMeta {
 	received: number | null;
 }
 
+/** 8 random hex digits, always 8 (`Math.random().toString(16)` can give fewer, or none). */
+function randomHex(): string {
+	return crypto.randomUUID().slice(0, 8);
+}
+
 function writeUploadMeta(upDir: string, meta: UploadMeta): void {
 	// Write-then-rename: two concurrent chunks of the same transfer write the
 	// same bytes, and the reader (the join) can never see a half-written file.
-	const temporary = resolve(upDir, `meta.${Math.random().toString(16).slice(2, 10)}.tmp`);
+	const temporary = resolve(upDir, `meta.${randomHex()}.tmp`);
 	writeFileSync(temporary, JSON.stringify(meta), { mode: 0o640 });
 	renameSync(temporary, resolve(upDir, 'meta.json'));
 }
@@ -746,7 +751,7 @@ function receiveAdmitted(
 		// same id, so they share this directory — and a fixed name would have let one
 		// request's bytes be claimed under the other's staged name. A single-shot has
 		// no cross-request rendezvous to preserve, so its payload is simply unique.
-		const whole = resolve(upDir, `w${Math.random().toString(16).slice(2, 12)}`);
+		const whole = resolve(upDir, `w${randomHex()}`);
 		let staged = false;
 		try {
 			writeFileSync(whole, parsed.blob);
@@ -1883,7 +1888,7 @@ export function claimKeyedWebImage(
 	const relDir = webImageRelDir();
 	const webDir = resolve(requireMediaRoot(mediaRoot), relDir);
 	ensureMediaDir(webDir, { mode: MEDIA_DIR_MODE });
-	const incoming = resolve(webDir, `.incoming_${Math.random().toString(16).slice(2, 12)}`);
+	const incoming = resolve(webDir, `.incoming_${randomHex()}`);
 	// Both doors hand a CONFINED source (the upload: confine() in its staging dir; the
 	// legacy migration: confinedWebFolderFile); a link is still refused here, because
 	// copyFileSync would follow it to whatever it points at (RCY-066).

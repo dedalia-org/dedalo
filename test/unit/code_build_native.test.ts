@@ -11,7 +11,15 @@
  */
 
 import { afterAll, beforeAll, describe, expect, mock, test } from 'bun:test';
-import { closeSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+	closeSync,
+	existsSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import * as realConfigModule from '../../src/config/config.ts';
 import { isDedaloError } from '../../src/core/errors/index.ts';
@@ -1149,7 +1157,7 @@ describe('GATE 13 — the publish CLAIMS an identity name (a racing build never 
 });
 
 describe('RDA-290 — the build lock knows this PROCESS, not only its pid', () => {
-	test('a lock an earlier process with this pid left is reclaimed; one this process holds is refused, naming the file', async () => {
+	test('a lock an earlier process with this pid left is reclaimed; one this process holds is refused, naming the file', () => {
 		const { acquireBuildLock } = codeBuildTest;
 		const dir = join(ROOT, 'lock');
 		mkdirSync(dir, { recursive: true });
@@ -1158,13 +1166,15 @@ describe('RDA-290 — the build lock knows this PROCESS, not only its pid', () =
 		for (const left of [`${process.pid}\n`, `${process.pid}\nzz-another-boot\n`]) {
 			// a container killed mid-build: the new server is pid 1 again
 			writeFileSync(lock, left);
-			closeSync(await acquireBuildLock(lock, archive));
+			closeSync(acquireBuildLock(lock, archive));
 			expect(readFileSync(lock, 'utf8')).not.toBe(left);
 			// held by this very process: a second build is refused
 			let caught: unknown = null;
-			await acquireBuildLock(lock, archive).catch((error: unknown) => {
+			try {
+				acquireBuildLock(lock, archive);
+			} catch (error) {
 				caught = error;
-			});
+			}
 			expect(isDedaloError(caught)).toBe(true);
 			expect((caught as { publicMessage?: string }).publicMessage).toContain(
 				'7.0.1.zip.build.lock',
@@ -1173,7 +1183,47 @@ describe('RDA-290 — the build lock knows this PROCESS, not only its pid', () =
 		}
 		// another live process holds it: refused, never reclaimed
 		writeFileSync(lock, `${process.ppid}\nzz-another-boot\n`);
-		await expect(acquireBuildLock(lock, archive)).rejects.toThrow('Concurrent release build');
+		expect(() => acquireBuildLock(lock, archive)).toThrow('Concurrent release build');
 		rmSync(lock);
+	});
+
+	test('a reclaim takes only the lock it judged: one laid in between is put back, and refuses the build', () => {
+		const { reclaimStaleBuildLock } = codeBuildTest;
+		const dir = join(ROOT, 'lock_race');
+		mkdirSync(dir, { recursive: true });
+		const lock = join(dir, '7.0.1.zip.build.lock');
+		const stale = `${process.pid}\nzz-another-boot\n`;
+		writeFileSync(lock, stale);
+		// another build reclaims the same stale lock and lays its own after this one judged it
+		const won = reclaimStaleBuildLock(lock, () => {
+			rmSync(lock);
+			writeFileSync(lock, 'the other build');
+		});
+		expect(won).toBe(false);
+		expect(readFileSync(lock, 'utf8')).toBe('the other build');
+		expect(readdirSync(dir)).toEqual(['7.0.1.zip.build.lock']); // nothing left aside
+		// another build has it aside at this moment: the path is empty, and this one is still refused
+		writeFileSync(lock, stale);
+		expect(reclaimStaleBuildLock(lock, () => rmSync(lock))).toBe(false);
+		expect(readdirSync(dir)).toEqual([]);
+		// alone, the same stale lock is reclaimed
+		writeFileSync(lock, stale);
+		expect(reclaimStaleBuildLock(lock)).toBe(true);
+		expect(readdirSync(dir)).toEqual([]);
+	});
+
+	test('a release removes only its own lock', () => {
+		const { acquireBuildLock, releaseBuildLock } = codeBuildTest;
+		const dir = join(ROOT, 'lock_release');
+		mkdirSync(dir, { recursive: true });
+		const lock = join(dir, '7.0.1.zip.build.lock');
+		const reclaimed = acquireBuildLock(lock, join(dir, '7.0.1.zip'));
+		rmSync(lock);
+		writeFileSync(lock, 'the build that reclaimed it');
+		releaseBuildLock(reclaimed, lock);
+		expect(readFileSync(lock, 'utf8')).toBe('the build that reclaimed it');
+		rmSync(lock);
+		releaseBuildLock(acquireBuildLock(lock, join(dir, '7.0.1.zip')), lock);
+		expect(existsSync(lock)).toBe(false);
 	});
 });
