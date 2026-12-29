@@ -7419,6 +7419,11 @@
 			"skipped": 0,
 			"assertions": 27
 		},
+		"test/unit/running_release_source_native.test.ts": {
+			"tests": 9,
+			"skipped": 0,
+			"assertions": 18
+		},
 		"test/unit/runtime_paths_census_tripwire.test.ts": {
 			"tests": 14,
 			"skipped": 0,
@@ -9398,6 +9403,11 @@
 			"tests": 32,
 			"skipped": 0,
 			"assertions": 187
+		},
+		"test/unit/tool_stores_widget_native.test.ts": {
+			"tests": 14,
+			"skipped": 0,
+			"assertions": 69
 		},
 		"test/unit/tool_stream_session_native.test.ts": {
 			"tests": 7,
