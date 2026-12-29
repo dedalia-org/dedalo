@@ -22,9 +22,9 @@
 # dedalo_test_marker row every test-data writer demands. Nothing here reads an
 # installation's data, because there is no installation on this runner.
 #
-# TWO TIER JOBS, ONE SERVICE SHAPE (2026-09-02, P0-1 residual; plus the light `dedupe`
-# gate of 2026-09-26, see CONCURRENCY below). `db` runs the in-process
-# gates; `instance` runs the gates that BOOT A REAL SERVER over the wire — the
+# TWO TIERS, ONE SERVICE SHAPE (2026-09-02, P0-1 residual; plus the light `dedupe`
+# gate of 2026-09-26, see CONCURRENCY below). `db_part` runs the in-process
+# gates, one part per job, and `db` is their verdict; `instance` runs the gates that BOOT A REAL SERVER over the wire — the
 # browser client suite and the two code-update drills (scripts/ci/instance_tier.sh).
 # Those three commands were invoked only from .github/workflows-selfhosted/, which
 # GitHub does not execute on a public repo, so they ran on NO CI. A second job
@@ -51,7 +51,7 @@ name: db
 on:
   pull_request:
   push:
-    branches: [master, v7]
+    branches: [master, v7, nightly]
   workflow_dispatch:
 
 # Rule 7: every workflow declares its token scope at the top level. Read-only is
@@ -61,7 +61,7 @@ permissions:
 
 # CONCURRENCY + DEDUPE — the same design as ci.yml (read its block): a push run is
 # grouped by SHA and never cancelled, so the second landing branch's run of the same
-# sha queues, then `dedupe` skips `db` and `instance` iff a push run of this workflow
+# sha queues, then `dedupe` skips the tiers iff a push run of this workflow
 # on another branch concluded success for it. A workflow_dispatch run is keyed by its
 # own run id (never grouped with, so never evicting, a queued push run) and never
 # skips: a human asked for it. Pull requests: grouped by ref, superseded runs
@@ -107,7 +107,14 @@ jobs:
           fi
           echo "skip=$skip" >> "$GITHUB_OUTPUT"
 
-  db:
+  db_part:
+    # ONE PART OF THE DB TIER PER JOB (2026-12-28). In one job the tier took 112 min
+    # (b30b46cf1d); its unit files split into parts of equal measured time
+    # (engineering/test_baseline/timings.json; scripts/lib/db_tier_plan.ts), and parity + the
+    # MariaDB tier, restore_door among it, take a part of their own. Each part has its own
+    # Postgres and builds its own suite database, so a red repeats one part ("re-run failed
+    # jobs"). The parts follow one plan computed from the tree; `db` below adds up what ran.
+    # To change the number of parts, change the list: tier_wiring_tripwire holds it whole.
     needs: dedupe
     if: ${{ !cancelled() && (github.event_name != 'push' || needs.dedupe.result != 'success' || needs.dedupe.outputs.skip != 'true') }}
     runs-on: ubuntu-latest
@@ -140,7 +147,13 @@ jobs:
     # 2026-12-27 → 150 (owner ruling, the 7.0.0-rc.1 cut): with 2 bins the job took 99 min
     # on 68401e288c and 118 on 732c41b439, every stage finished both times.
     # 2026-12-28 → 300 (owner ruling: a cap leaves a wide margin): c12605eb51 took 130 min.
+    # Set for the whole tier in one job; kept for a part (a cap leaves a wide margin).
     timeout-minutes: 300
+    strategy:
+      # A red part never cancels the others: every part reports.
+      fail-fast: false
+      matrix:
+        part: ['1/4', '2/4', '3/4', '4/4', mariadb]
     # THE CI IMAGE (ci/image.json — scripts/lib/ci_image.ts), the one ci:local and GitLab
     # run: bun = .bun-version, pg18 client, Chromium, media tools, git. As uid 1001, the
     # runner user that owns the mounted workspace — never root, which defeats the
@@ -168,6 +181,8 @@ jobs:
     env:
       DB_HOST: postgres
       DEDALO_CI_UNIT_BINS: '2'
+      DEDALO_CI_DB_PART: ${{ matrix.part }}
+      DEDALO_CI_DB_RAN_OUT: /tmp/dedalo_db_part/ran-${{ strategy.job-index }}.txt
 
     services:
       postgres:
@@ -219,14 +234,51 @@ jobs:
       - name: Install dependencies (frozen lockfile)
         run: bun install --frozen-lockfile
 
-      - name: DB tier (build the suite database + the DB-backed tripwires)
+      - name: DB tier (build the suite database, run this part)
         run: bash scripts/ci/db_tier.sh
+
+      # What reported in this part, for `db`. A re-run of this part replaces its list; the
+      # other parts' lists stay.
+      - name: Keep the list of files that ran
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: db-part-${{ strategy.job-index }}
+          path: ${{ env.DEDALO_CI_DB_RAN_OUT }}
+          if-no-files-found: error
+          overwrite: true
+          # As long as GitHub lets a run be repeated: a re-run part needs the others' lists.
+          retention-days: 30
+
+  db:
+    # THE DB TIER'S VERDICT: every part green, and together they ran every unit-tier file once.
+    # It keeps the name `db`, the check this tier has always reported.
+    needs: [dedupe, db_part]
+    if: ${{ !cancelled() && (github.event_name != 'push' || needs.dedupe.result != 'success' || needs.dedupe.outputs.skip != 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      # `!cancelled()` runs this job after a red part too, so it asks.
+      - name: Every part is green
+        env:
+          PARTS: ${{ needs.db_part.result }}
+        run: '[ "$PARTS" = success ] || { echo "db_part: $PARTS"; exit 1; }'
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: The parts' lists
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: db-part-*
+          path: /tmp/dedalo_db_parts
+
+      - name: The parts add up to the whole tier
+        run: bash scripts/db_parts_total.sh /tmp/dedalo_db_parts
 
   instance:
     needs: dedupe
     if: ${{ !cancelled() && (github.event_name != 'push' || needs.dedupe.result != 'success' || needs.dedupe.outputs.skip != 'true') }}
     runs-on: ubuntu-latest
-    # The suite build (~15 min, see `db`), the browser suite, the tool phone
+    # The suite build (~15 min, see `db_part`), the browser suite, the tool phone
     # contract, the feature crawl (coverage floors 774 pages / 9,351 checks) and
     # the update + publication-host drills. 60 was the first pin (2026-09-02),
     # before the phone (2026-09-28), crawl (2026-10-28) and pubhost (2026-10-31)
@@ -255,7 +307,7 @@ jobs:
 
     services:
       postgres:
-        # The SAME digest as the `db` job above, with its reasons (pgvector, not
+        # The SAME digest as the `db_part` job above, with its reasons (pgvector, not
         # library/postgres; digest, not tag). Bump both copies in one change.
         image: pgvector/pgvector@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11 # pgvector/pgvector:pg18
         env:

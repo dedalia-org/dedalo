@@ -241,9 +241,87 @@ being looked up by title in the publication services, with an optional
 by its `process.type`: literals per published language (the default, with
 optional `text_format` or an empty-test formula), `get_data_uri`, `get_data_date`,
 `get_data_number`, `get_section_id`, `get_resource_link`, `get_portal` (a
-nested node) and `entity_publication_uri` (a standalone typed resource). An
+nested node) and `entity_publication_uri` (a standalone typed resource, for example the
+dataset the records belong to: the base IRI alone, unless `var_uri` names a component). An
 `rdf` node publishes the linked records' classes inside the same document,
 limited to the records the user who publishes may read.
+
+When a component of a record holds several values, a literal publishes them as one text, separated
+by ` | `: a mint with the names Turiazu and Turiasu is `Turiazu | Turiasu`. When a step of a
+`text_format` reaches several records, the text uses the first one.
+
+An RDF element publishes one file per record. To publish the same document in a column of a table,
+see [Publish the RDF of the record in a column](parsers.md#publish-the-rdf-of-the-record-in-a-column).
+
+##### Choosing the linking records of a property
+
+A `relation_list` step reads the records that link to the published one. A coin does not store its
+type: the type links to the coin. These keys, written on the step, choose which linking records are
+used. They are applied in this order:
+
+| key | keeps |
+| --- | --- |
+| `section_filter` | the records of these sections |
+| `component_filter` | the records that link through these components |
+| `service_filter` | the records that match a search filter stored in the publication services (RDF elements only) |
+| `data_slice` | a part of the list, sorted by `section_id`: `{"offset": 0, "length": 1}` is the first one |
+
+To read values of the linking record, add more steps whose `parent` is the `relation_list` step.
+Without them the property publishes the `section_id` of each linking record.
+
+This property links a coin to its type, only when the type belongs to one of the catalogues the
+institution allows. The nodes are those of the numismatic ontology (`numisdata`): `numisdata578` is
+the `relation_list` of the coins section, `numisdata3` the types section, `numisdata77` the
+component of a type that holds its coins, and `numisdata26` the `section_id` of the type.
+
+``` json
+"process": {
+    "type": "get_resource_link",
+    "base_uri_entity": { "section_tipo": "dd1010", "component_tipo": "dd1014", "title": "nmo:TypeSeriesItem" },
+    "ddo_map": [
+        { "tipo": "numisdata578", "section_tipo": "self", "parent": "self",
+          "section_filter": ["numisdata3"], "component_filter": ["numisdata77"],
+          "service_filter": { "component_tipo": "dd1578", "title": "nmo:hasTypeSeriesItem", "id": "catalog_filter" },
+          "data_slice": { "offset": 0, "length": 1 } },
+        { "tipo": "numisdata26", "section_tipo": "numisdata3", "parent": "numisdata578" }
+    ]
+}
+```
+
+The publication services record (section `dd1010`) must hold:
+
+- the **entity** (`dd1016`) that `DEDALO_ENTITY_ID` names, and the **service type** (`dd1037`) that the
+  element declares as `service_type`. Together they select the record;
+- the **base IRIs** (`dd1014`), each with the label a `title` asks for;
+- the **filters** (`dd1578`), when a step uses `service_filter`. `title` and `id` select one entry:
+
+``` json
+{
+    "nmo:hasTypeSeriesItem": [
+        { "id": "catalog_filter",
+          "filter": { "$or": [
+              { "q": "{\"section_id\":\"1\",\"section_tipo\":\"numisdata300\",\"from_component_tipo\":\"numisdata309\",\"type\":\"dd151\"}",
+                "path": [ { "section_tipo": "numisdata3", "component_tipo": "numisdata309" } ] }
+          ] } }
+    ]
+}
+```
+
+A filter that is not declared keeps every linking record. A filter that is declared and cannot be
+applied leaves the property empty, and the publication report names it.
+
+!!! warning "An unpublished first record links nothing"
+    `data_slice` is applied before the publication check. If the first matching type is not
+    published, the coin has no link, although another matching type is published.
+
+A definition migrated from v6 is written like this in v7:
+
+| v6 | v7 |
+| --- | --- |
+| `config` with `component_tipo`, `title`, `id` | `service_filter` with the same three keys |
+| `filter_section`, `filter_component` | `section_filter`, `component_filter` |
+| the entries of `config.result.ddo_map` | steps of the `ddo_map` whose `parent` is the `relation_list` step |
+| `process_dato: "diffusion_sql::generate_rdf"` in a column | the parser `parser_global::rdf_document` |
 
 ## Dédalo diffusion engine
 

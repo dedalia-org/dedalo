@@ -39,13 +39,13 @@ by a hosted one (`tier_wiring_tripwire` leg B).
 
 | Workflow | Trigger | Runner | Runs |
 |---|---|---|---|
-| `.github/workflows/ci.yml` | pull_request + push master/v7 | hosted ubuntu, `hermetic` in the CI image (uid 1001) | `dedupe` → `hermetic` (`scripts/ci/hermetic.sh`) and `docker_stack` (`scripts/docker_stack_gate.sh`, on the bare runner: it has Docker, a container job has none) — pulls the stack files' pinned nginx image and runs `install_stack_nginx_native` whole; a skipped case is RED there |
-| `.github/workflows/db.yml` | pull_request + push master/v7 + dispatch | hosted ubuntu, each tier job in the CI image (uid 1001) + a `pgvector` service (digest-pinned) reached as `postgres` | `dedupe` → `db` (`scripts/ci/db_tier.sh`: builds the suite database from repo-vendored bytes, starts the suite MariaDB target, then, in this order, the DB-backed tripwires → the unit tier (blocking since 2026-10-02) → the parity tier → the MariaDB tier (blocking — PUB-05, LAST on purpose: see *CI tiers → DB* below; tier_wiring leg K)) and `instance` (`scripts/ci/instance_tier.sh`: its OWN fresh suite database, then the browser client suite via `scripts/ci/client_gate.sh`, the tool phone contract, both update drills, the publication-host media drill on live Apache + nginx, the publication-host agent drill (the suite MariaDB started for it) and the publication-host engine drill (engine ↔ real agent: pair CLI, panel actions, httpd gating)). Both source `scripts/ci/hosted_env.sh` |
-| `.github/workflows/nightly.yml` | cron 04:17 UTC daily + dispatch | hosted ubuntu | the TIME-BASED checks the push gate defers: `scripts/ci/audit.ts --force --require-network` with the vendor calendar ON; `image_pin` (`bun run ci:image:pin --check`: the lock is the latest published build); `cosign_pin` (`bun run ci:cosign:pin --check`: `ci/cosign.json` is set and is the latest stable cosign); `full_gate` (environment `gitdedalo-nightly`): fetches **gitdedalo/master** with a read-only deploy key + pinned host key and runs the FULL gate on it — `bun run ci:local --docker --hermetic --db --instance --ref <sha>` — see *The nightly full gate*; `report` keeps one `ci-nightly` issue open/updated/closed (a red full gate is a problem naming the gitdedalo sha and each red stage; absent secrets are a warning) |
-| `.github/workflows/ci-image.yml` | push master/v7 touching the image definition + weekly cron (cache OFF) + dispatch | hosted ubuntu-24.04 amd64 + arm64 (native, no QEMU) | builds `ci/Dockerfile`, smoke-tests the exact bytes, pushes `ghcr.io/dedalia-org/dedalo-ci` (`fp-<fingerprint>`, `<YYYYMMDD>`, `latest`) as a multi-arch manifest list |
+| `.github/workflows/ci.yml` | pull_request + push master/v7/nightly | hosted ubuntu, `hermetic` in the CI image (uid 1001) | `dedupe` → `hermetic` (`scripts/ci/hermetic.sh`) and `docker_stack` (`scripts/docker_stack_gate.sh`, on the bare runner: it has Docker, a container job has none) — pulls the stack files' pinned nginx image and runs `install_stack_nginx_native` whole; a skipped case is RED there |
+| `.github/workflows/db.yml` | pull_request + push master/v7/nightly + dispatch | hosted ubuntu, each tier job in the CI image (uid 1001) + a `pgvector` service (digest-pinned) reached as `postgres` | `dedupe` → `db_part` ×5 (`scripts/ci/db_tier.sh`, one part each: builds the suite database from repo-vendored bytes, starts the suite MariaDB target, then its share of, in this order, the unit tier (blocking since 2026-10-02) → the parity tier → the MariaDB tier (blocking — PUB-05, LAST on purpose: see *CI tiers → DB* below; tier_wiring leg K)) → `db` (their verdict: all green, and together every file once), and `instance` (`scripts/ci/instance_tier.sh`: its OWN fresh suite database, then the browser client suite via `scripts/ci/client_gate.sh`, the tool phone contract, both update drills, the publication-host media drill on live Apache + nginx, the publication-host agent drill (the suite MariaDB started for it) and the publication-host engine drill (engine ↔ real agent: pair CLI, panel actions, httpd gating)). Both source `scripts/ci/hosted_env.sh` |
+| `.github/workflows/nightly.yml` | cron 04:17 UTC daily + dispatch | hosted ubuntu | the TIME-BASED checks the push gate defers: `scripts/ci/audit.ts --force --require-network` with the vendor calendar ON; `image_pin` (`bun run ci:image:pin --check`: the lock is the latest published build); `cosign_pin` (`bun run ci:cosign:pin --check`: `ci/cosign.json` is set and is the latest stable cosign); `report` keeps one `ci-nightly` issue open/updated/closed |
+| `.github/workflows/ci-image.yml` | push master/v7/nightly touching the image definition + weekly cron (cache OFF) + dispatch | hosted ubuntu-24.04 amd64 + arm64 (native, no QEMU) | builds `ci/Dockerfile`, smoke-tests the exact bytes, pushes `ghcr.io/dedalia-org/dedalo-ci` (`fp-<fingerprint>`, `<YYYYMMDD>`, `latest`) as a multi-arch manifest list |
 | `.github/workflows/image-release.yml` | push of a release tag (stable or prerelease) + dispatch (`release` of an existing tag; no dev channel) — never PR or schedule | hosted ubuntu-24.04 amd64 + arm64 (native); `publish` bound to the `image-release` environment | the PRODUCT image (`Dockerfile`): `plan` (refuses a release commit without a successful push run of ci.yml AND db.yml — the full gate) → per-arch `build` from a `git archive` of the release commit + smoke test → `publish` (one index in staging, immutability, cosign keyless sign in staging, then per provisioned registry of `engineering/image_registries.json` a digest-preserving copy + a signature AT that registry's digest, same-digest + `cosign verify` check, record) — see *The product image* |
-| `.github/workflows/security.yml` | PR + push master/v7 + weekly cron + dispatch | hosted ubuntu | secret scan (gitleaks, digest-pinned image): working tree every run, FULL HISTORY weekly |
-| `.github/workflows/codeql.yml` | PR + push master/v7 + weekly cron | hosted ubuntu | CodeQL dataflow SAST (javascript-typescript, `build-mode: none`) → Security tab |
+| `.github/workflows/security.yml` | PR + push master/v7/nightly + weekly cron + dispatch | hosted ubuntu | secret scan (gitleaks, digest-pinned image): working tree every run, FULL HISTORY weekly |
+| `.github/workflows/codeql.yml` | PR + push master/v7/nightly + weekly cron | hosted ubuntu | CodeQL dataflow SAST (javascript-typescript, `build-mode: none`) → Security tab |
 | `.github/workflows/docs.yml` | PR + push master, both narrowed to `docs/**`/`mkdocs.yml` | hosted ubuntu | the mkdocs manual build (not a tier: legs F/G do not bind it) |
 | `.gitlab-ci.yml` | MR + default-branch push (GitLab mirror) | GitLab shared runners, in the CI image (digest-pinned, uid 1001) | hermetic tier only — the SAME `scripts/ci/hermetic.sh` |
 | *— PRIVATE MIRROR ONLY (inert on the public repo) —* | | | |
@@ -248,12 +248,12 @@ desk number is a floor, in either direction. So:
   hand-typed stamp is as undetectable as any other hand edit of the floors.
 - **The door is `ci:local --docker --record-unit-baseline`** — the db tier alone, in the
   image, with `db_tier.sh`'s unit stage in RECORD MODE (`DEDALO_CI_UNIT_RECORD_OUT`,
-  `DEDALO_CI_UNIT_RECORD_ALLOW`): the same suite build, MariaDB start, installs and
-  DB-tripwire stage the check runs after — one preparation, no copy of it to drift. The
+  `DEDALO_CI_UNIT_RECORD_ALLOW`): the same suite build, MariaDB start and
+  installs the check runs after — one preparation, no copy of it to drift. The
   written JSON leaves the container through the ONE writable mount, `/ci-out` (a scratch
   dir, deleted after — its `logs/` copied out first; the source mounts stay read-only), and is copied into the checkout
   only when the writer did not refuse AND the whole db tier ended GREEN
-  (`ci_local.ts recordCopyFault`): a red suite build, DB-tripwire, parity or MariaDB
+  (`ci_local.ts recordCopyFault`): a red suite build, parity or MariaDB
   stage means the floors were measured on a broken run, so the copy is refused loudly,
   naming the red stages, and the checkout's file stays as it was. Host mode refuses the
   flag; so do `--hermetic`, `--instance`, `--fail-fast`, `--keep`.
@@ -336,7 +336,9 @@ viable for day-to-day work. So the gate is chosen by WHERE the push goes:
 
 | Remote (classified by URL, never by name) | Desk gate | Where db/instance run |
 |---|---|---|
-| **internal** — `gitdedalo`, the day-to-day remote | hermetic only (~3 min) | NIGHTLY on GitHub against gitdedalo/master (`nightly.yml` `full_gate`), red → the `ci-nightly` issue with the sha |
+| **internal** — `gitdedalo`, the day-to-day remote | hermetic only (~3 min) | on GitHub, when `bun run push:nightly` sends gitdedalo/master to the `nightly` branch (*The nightly branch*) |
+| **github, `nightly` branch alone** | hermetic only | on GitHub: ci.yml + db.yml run on that push; `master` receives the commit only when both are green |
+| **github, `master` / `v7`, commit already green on GitHub** (ci.yml + db.yml push runs) | nothing again | already ran there |
 | **public** — `github` (dedalia-org/dedalo), `gitlab` (dedalia/dedalo), synced deliberately | FULL (minus the `HERMETIC_ONLY_PATHS` allow-list), the per-sha green memory as before | at the desk, and again by ci.yml/db.yml on the push |
 | **unknown** — anything else (a fork, a local path, an ssh alias) | same as public | — |
 | any remote, a **release tag** `refs/tags/vX.Y.Z` | a FULL green for the tag's commit (gated full now when the tag names HEAD; refused otherwise) | image-release.yml `plan` re-checks GitHub's own verdict |
@@ -375,8 +377,8 @@ against local bare remotes with stubbed bank/ci:local). For the pushed refs it:
 3. adds `--db --instance` unless every file the pushed range touches (renames count
    both paths; a merge is diffed against its first parent; >500 new commits or a URL
    remote count as everything) is in its `HERMETIC_ONLY_PATHS` allow-list (anything
-   unlisted selects the full gate) or the remote is INTERNAL (then never — the nightly
-   `full_gate` runs them), or always with `DEDALO_PREPUSH=full`. The db tier
+   unlisted selects the full gate) or the remote is INTERNAL or the push is
+   GitHub's `nightly` alone (then never — GitHub runs them there), or always with `DEDALO_PREPUSH=full`. The db tier
    runs WHOLE, its unit stage included: that stage is blocking on the runner, so the
    full gate costs ~5 min more than it did while the desk skipped it (2026-10-02) —
    the price of a desk verdict that predicts the runner's.
@@ -406,7 +408,7 @@ on a clean tree. A red is re-measured every time. So a sha pushed to
 several remotes (or two refs in one push) is gated once — an internal (hermetic) green
 never answers for a public push. **Docker is required** — there is no silent skip; the
 visible bypass is `git push --no-verify` (on a public mirror CI still runs; on the
-internal remote NOTHING runs until the nightly `full_gate` — the refusal says which). Exit:
+internal remote NOTHING runs until the nightly push — the refusal says which). Exit:
 0 push proceeds · 1 red / refused · 3 improvements banked, re-run the push.
 
 ### `bun run push` — publish both branches, gated once
@@ -487,24 +489,34 @@ remote's level from its URL.
   `if: always()` and `path: ci-logs/hermetic`; GitLab: the hermetic job's `artifacts:` with
   `when: always` and `ci-logs/hermetic/`); `ci_local_native` the env mapping, the
   keep-before-remove order, the pruning and the driver's chmod.
-  `DEDALO_HERMETIC_SERIAL=1` runs the whole list in one serial process: the nightly full
-  gate sets it, so a coupling the lane missed shows as a parallel-green push against a
+  `DEDALO_HERMETIC_SERIAL=1` runs the whole list in one serial process: ci.yml
+  sets it on the `nightly` branch, so a coupling the lane missed shows as a parallel-green push against a
   serial-red night on the same sha. **Refresh the timings** when files are added or get
   much slower (scheduling only — a stale entry never changes a verdict): run the list
   once serially with `--timings=engineering/hermetic_timings.json --update-timings`
   under hermetic.sh's env stubs, then `bunx biome format --write engineering/hermetic_timings.json` (bun writes 2-space JSON; `bun run lint` holds the repo's tabs) and commit the file.
-- **DB** (`db` job, `scripts/ci/db_tier.sh`): builds the suite database from bytes
+- **DB** (`db_part` jobs, `scripts/ci/db_tier.sh`): builds the suite database from bytes
   vendored in the repo (`scripts/test_db_setup.ts`; the `test` TLD ontology, the
-  hierarchy copies; it stamps `dedalo_test_marker`), then the DB-backed tripwires
-  (`DB_TIER_TRIPWIRES` = `NOT_HERMETIC` exactly), the unit tier (BLOCKING since
-  2026-10-02 vs `engineering/unit_baseline.json`, recorded in the image), the parity tier, and LAST the MariaDB tier
-  (BLOCKING — `scripts/ci/mariadb_tier.ts`, see *Suite MariaDB target* below). Last
-  because its leg 1b re-runs ~170 Postgres-writing unit and parity files in one extra
-  batch: before parity, that extra pass would move the suite database away from the state
-  the unit and parity baselines were recorded in (one unit pass, then parity). The order
-  is gated, not described: tier_wiring leg K executes every root that runs the stage
-  (commands stubbed) and reds any command recorded after it but the EXIT trap's stop
-  (mutation H1 — the stage moved ahead of the tripwires — left every other gate green). Before the tripwires it
+  hierarchy copies; it stamps `dedalo_test_marker`), then the unit
+  tier (BLOCKING since 2026-10-02 vs `engineering/unit_baseline.json`, recorded in the
+  image), the parity tier, and LAST the MariaDB tier (BLOCKING —
+  `scripts/ci/mariadb_tier.ts`, see *Suite MariaDB target* below). Last because it runs the
+  parity files again, armed, and its own files write to the suite Postgres. The order is
+  gated, not described: tier_wiring leg K executes every root that runs the stage (commands
+  stubbed) and reds any command recorded after it but the EXIT trap's stop.
+  **Each unit-tier file runs once** (2026-12-28, `scripts/lib/db_tier_plan.ts`): the files
+  that acquire MariaDB run in the MariaDB tier, every other one in the unit run. The
+  DB-backed tripwires (`DB_TIER_TRIPWIRES` = `NOT_HERMETIC` exactly) have no stage of their
+  own: `scripts/ci/db_tier_plan_check.ts` refuses a plan that loses a file, runs one twice
+  or leaves out a tripwire, and each file's floor in the unit baseline judges that it ran.
+  **On GitHub the tier is split** (`db.yml`, job `db_part`): `DEDALO_CI_DB_PART=M/N` runs
+  the M-th of N unit parts, `mariadb` the parity and MariaDB tiers; each part has its own
+  Postgres and builds its own suite database, and "re-run failed jobs" repeats only a red
+  part. The parts are balanced by `engineering/test_baseline/timings.json` (scheduling only:
+  a stale time never changes a verdict; refresh with `bun run test:timings`). Job `db` is
+  the verdict: every part succeeded, and the files they reported add up to every test file
+  on disk, each once (`scripts/db_parts_total.sh`). Gate: tier_wiring leg N. `ci:local`
+  leaves the key unset and runs the whole tier. Before the unit tier it
   starts the suite MariaDB target (`scripts/ci/suite_mariadb.ts start`, stopped by an
   EXIT trap that tier_wiring leg J EXECUTES: a later `trap … EXIT` replacing it, or one
   set after the start, is red) and installs `publication/server_api/v2` for the API
@@ -719,8 +731,11 @@ every live leg GREEN.
   pools) is derived — transitively, through `test/helpers`, `src` and `tools`, static and
   literal dynamic imports, crossing the reasoned `SEAM_EDGES` of the product modules
   that import by a computed path (the tool loader, the boot warm-up; an unlisted one is
-  red) — and RUN in one armed batch with the suite server up (173 files: 136 unit + 37
-  parity, measured 2026-09-30; parity replays the frozen fixtures, credless). The suite user's CONTACTS (`TOTAL_CONNECTIONS` + `DENIED_CONNECTIONS`)
+  red) — and RUN armed with a suite server up. The unit half is measured on the unit run
+  itself (2026-12-28, `scripts/lib/unit_contact.ts`; it was a second run of ~380 files):
+  each bin has its own server, up before its first file, and EVERY file of the bin is under
+  the measure, the population or not. The parity half runs in one batch in this stage
+  (credless, on the frozen fixtures). The suite user's CONTACTS (`TOTAL_CONNECTIONS` + `DENIED_CONNECTIONS`)
   must not move; a non-zero batch is re-run file by file and each file that opened a
   pool without acquiring is named with its import chain; a contact no single file
   reproduces reds the batch itself (fail-closed: an order-dependent or late contact is
@@ -808,87 +823,55 @@ and the `report` job — the ONE job holding `issues: write`, running no reposit
 — keeps a single `ci-nightly` issue: opened/updated when red or when a window closes
 within 21 days (warning), closed when green. A job that ended neither green nor red
 (cancelled at its time cap, skipped) is reported as *not measured*, a problem: it hides
-no other job's red and closes nothing; only a run whose four jobs were all cancelled
+no other job's red and closes nothing; only a run whose three jobs were all cancelled
 reports nothing. Rule 17 holds the pair: a deferral with no
 nightly home that can fail and report is red. The ratchet itself (DEC-12) is unchanged.
 
-### The nightly full gate — gitdedalo/master on GitHub (2026-10-10)
+### The nightly branch — gitdedalo/master in full on GitHub (2026-12-28)
 
 The internal remote has no CI of its own, and its pushes are gated hermetic-only at the
-desk. `nightly.yml`'s `full_gate` job closes that: every night (and on `gh workflow run
-nightly.yml`) it fetches `master` from gitdedalo over SSH, checks that sha out (so ITS
-`.bun-version`, `ci:local` and image pin are used) and runs exactly the public push's
-gate — `bun run ci:local --docker --hermetic --db --instance --ref <sha> --audit-base
-<sha>` (the base = the sha makes the push gate's audit skip: `check` runs the audit,
-forced). Its rc is the run's verdict; `report` puts a red in the `ci-nightly` issue with
-the gitdedalo sha, each red stage and the reproduce command. Rule 20 of
-`ci_workflow_tripwire` pairs the hook's downgrade with this job (gate flags, rc carried,
-no `if:` / continue-on-error, report needs it, pinned host key) and EXECUTES the fetch
-step with stubbed git and the report step with a stubbed `gh`.
+desk. The full gate of that work is GitHub's, on the `nightly` branch. **GitHub never
+reaches the internal remote and holds no key to it** (owner ruling 2026-12-28): the push
+goes out from the owner's machine, which already has access to both.
 
-**Without its secrets it skips LOUDLY**: an error annotation on the run and a WARNING in
-the `ci-nightly` issue naming the missing secrets — never a quiet green. A refused fetch
-(key revoked, host key changed, host down) is RED.
+`bun run push:nightly` (`scripts/nightly_push.ts`) is one night:
 
-**Posture.** The job is the ONE holder of the `GITDEDALO_*` secrets (rule 11's second
-carve-out), bound to the `gitdedalo-nightly` environment; nightly.yml has no push / PR /
-workflow_run trigger. The key reaches only the fetch step (written under
-`$RUNNER_TEMP`, removed on exit; ssh with `-F /dev/null`, `IdentitiesOnly`,
-`StrictHostKeyChecking=yes`, the secret as the ONLY known_hosts, never `ssh-keyscan`).
-The checkout is made with `persist-credentials: false`. **The job log is public** (the
-repository is): it shows gitdedalo's sha, commit subjects the tiers print and test names
-— never the secrets (masked) or the host (a secret too).
+1. it fetches both remotes, and refuses when GitHub's `master` or `nightly` holds a commit
+   gitdedalo/master does not (nothing is ever forced: bring that commit in first);
+2. an earlier nightly that turned green since (a re-run job) lands on `master` first;
+3. it pushes gitdedalo/master to `nightly`, from a throwaway worktree of that commit, so a
+   dirty desk or another branch does not matter. The pre-push hook gates it hermetic, the
+   secret scan included: **the branch is public**, unfinished work too;
+4. it waits (up to 6 h) for ci.yml and db.yml. Both green: the same commit goes to
+   GitHub's `master`, where `dedupe` skips the tiers. Red or unfinished: `master` does not
+   move, the run is named, exit 1 (and a notice on a Mac's desk when nobody is watching).
 
-**Known gaps.** It runs the three tiers SERIALLY in one hosted job (~46 min on a Mac;
-the first green run's wall clock should re-pin `timeout-minutes: 300`). A hermetic-only
-commit on gitdedalo is unverified at the db/instance level until the next night (or a
-dispatch). The hosted runner must reach the gitdedalo SSH port from the internet (GitHub
-Actions ranges: `gh api meta --jq .actions`); if that port is firewalled, the fetch is red.
+GitLab is not touched: it receives releases, by hand. `--dry-run` says what a night would
+do. The hook asks GitHub itself (`--verified <sha>`) before a landing branch skips the
+desk gate; no answer means the full gate. A release tag still needs a FULL green at the
+desk. Gates: `pre_push_gate_native` (the push and the hook, by outcome),
+`ci_workflow_tripwire` rule 20 (both workflows run on `nightly`).
 
-**Runbook — the read-only deploy key** (owner, once; rotate the same way):
+**The schedule** (macOS, once per machine; the Mac must be on, with Docker running, and
+`gh` logged in). `~/Library/LaunchAgents/org.dedalo.nightly.plist`, loaded with
+`launchctl bootstrap gui/$(id -u) <file>`:
 
-1. On a trusted machine, make a dedicated key (no passphrase — the runner cannot type one):
+    <?xml version="1.0" encoding="UTF-8"?>
+    <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+    <plist version="1.0"><dict>
+      <key>Label</key><string>org.dedalo.nightly</string>
+      <key>WorkingDirectory</key><string>/path/to/master_dedalo</string>
+      <key>ProgramArguments</key><array>
+        <string>/bin/zsh</string><string>-lc</string>
+        <string>exec caffeinate -i bun run push:nightly</string>
+      </array>
+      <key>StartCalendarInterval</key><dict><key>Hour</key><integer>1</integer><key>Minute</key><integer>0</integer></dict>
+      <key>StandardOutPath</key><string>/path/to/nightly.log</string>
+      <key>StandardErrorPath</key><string>/path/to/nightly.log</string>
+    </dict></plist>
 
-       ssh-keygen -t ed25519 -N '' -C 'dedalia-org/dedalo nightly full gate (read-only)' -f gitdedalo_nightly_ro
-
-2. On the gitdedalo host, as the account that owns the bare repository, append the
-   PUBLIC half to `~/.ssh/authorized_keys`, restricted to fetching that one repository —
-   `restrict` drops pty/forwarding/agent/rc, and the forced command runs
-   `git-upload-pack` (read) whatever the client asks, so a push (`git-receive-pack`) or a
-   shell is impossible with this key:
-
-       restrict,command="git-upload-pack '<absolute path of the bare repository>'" ssh-ed25519 AAAA… dedalia-org/dedalo nightly full gate (read-only)
-
-   Check from your desk: `GIT_SSH_COMMAND='ssh -i gitdedalo_nightly_ro -o IdentitiesOnly=yes' git ls-remote <gitdedalo url> master`
-   answers; `… ssh -i gitdedalo_nightly_ro -p <port> <user>@<host> id` does NOT give a shell.
-
-3. The PINNED host key: on the host, `cat /etc/ssh/ssh_host_ed25519_key.pub`, written as
-   one known_hosts line (a non-22 port takes the bracket form):
-
-       [<host>]:<port> ssh-ed25519 AAAA…
-
-   Read it ON the host (or from a known_hosts entry you already verified:
-   `ssh-keygen -F '[<host>]:<port>'`), and compare fingerprints
-   (`ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub`). Never `ssh-keyscan` — that is
-   trust-on-first-use, the thing pinning prevents.
-
-4. On GitHub (dedalia-org/dedalo → Settings → Environments): create **`gitdedalo-nightly`**,
-   *Deployment branches and tags* = selected branch **`master`** (the default branch —
-   schedules run from it; no other ref can read the secrets), NO required reviewers (they
-   would stall every night). Add its three environment secrets:
-
-       gh secret set GITDEDALO_DEPLOY_KEY  --env gitdedalo-nightly < gitdedalo_nightly_ro
-       gh secret set GITDEDALO_KNOWN_HOSTS --env gitdedalo-nightly --body '[<host>]:<port> ssh-ed25519 AAAA…'
-       gh secret set GITDEDALO_URL         --env gitdedalo-nightly --body "$(git remote get-url gitdedalo)"
-
-   Then destroy the local private half (`rm -P gitdedalo_nightly_ro` on macOS).
-
-5. `gh workflow run nightly.yml` and read `full_gate`: `== full gate: gitdedalo/master = <sha>`,
-   then the tiers. The ci-nightly issue's warning about absent secrets goes away.
-
-Rotation / revocation: delete the `authorized_keys` line (the next nightly is RED:
-fetch refused), then repeat 1–4. A host-key change on gitdedalo makes the fetch RED
-until `GITDEDALO_KNOWN_HOSTS` is updated — by design.
+A sleeping Mac runs it when it wakes; a Mac that is off skips that night, and the next one
+carries both days. macOS may ask once to let the job read a checkout under `~/Desktop`.
 
 ### The CI image (`ci/Dockerfile`, `ci-image.yml`)
 
@@ -1154,14 +1137,11 @@ as unavailable. Gate: `image_registries_tripwire`.
   reached otherwise) — only in
   the job that declares `environment: image-release`, only those names, and only while
   that workflow has no `pull_request` / `pull_request_target` / `workflow_run` /
-  `schedule` trigger (`secretReferenceFaults`, a planted control per condition). SECOND
-  carve-out (2026-10-10): the `full_gate` job of `nightly.yml`, bound to `environment:
-  gitdedalo-nightly`, for exactly `GITDEDALO_DEPLOY_KEY`, `GITDEDALO_KNOWN_HOSTS`,
-  `GITDEDALO_URL` (NIGHTLY_SECRETS in the gate), while nightly.yml is triggered by
-  nothing but `schedule` / `workflow_dispatch` — see *The nightly full gate*.
+  `schedule` trigger (`secretReferenceFaults`, a planted control per condition). It is
+  the only one: GitHub holds no key to the internal remote.
 - **An internal push's downgrade has a nightly home** (rule 20): while the pre-push hook
-  holds an internal identity, `nightly.yml` `full_gate` must run the full gate on the
-  internal master, carry its rc, report it, and pin the host key.
+  holds an internal identity, ci.yml and db.yml must run on a push to `nightly`
+  (*The nightly branch*).
 - **A release is cut only from a full-gate-green commit**: the hook refuses a `vX.Y.Z`
   tag push without a FULL green for its commit (`pre_push_gate_native`), and
   image-release.yml `plan` refuses a commit without a successful push run of ci.yml AND
@@ -1261,12 +1241,6 @@ restrict allowed actions to the census — `actions/*`, `github/codeql-action/*`
 secret scanner is a digest-pinned container, not an action. Also enable **secret
 scanning + push protection** and **private vulnerability reporting** (`SECURITY.md`).
 
-**The nightly deploy key** (rule 11's second carve-out): `GITDEDALO_DEPLOY_KEY` is a
-read-only key (forced `git-upload-pack` of one repository), held as an ENVIRONMENT secret
-of `gitdedalo-nightly` (deployment branch `master` only) next to the pinned host line and
-the URL; only `nightly.yml`'s `full_gate` names them, and that file has no trigger fork
-or pushed code can fire. Runbook: *The nightly full gate*.
-
 **The release secrets** (rule 11 carve-out). The only secrets the executed tier may
 reference are the registry credentials `engineering/image_registries.json` declares, mapped
 by the `publish` job of `image-release.yml`, which is bound to the `image-release`
@@ -1319,8 +1293,8 @@ naming them: the gate is what keeps every reference inside the environment-bound
    `gh api repos/dedalia-org/dedalo/branches/<b>/protection` for both branches must list
    exactly those three contexts.
 5. **Timeouts** (owner ruling 2026-12-28: wide margins). A cap is a hang detector, not a
-   budget: it stands at no less than about twice the longest complete run. `db` 300 min
-   (runs took 99 to 130), `instance` 240 (48 to 63; one was cancelled at 60 on
+   budget: it stands at no less than about twice the longest complete run. `db_part` 300 min
+   (the whole tier in one job took 99 to 130; re-pin once parts are measured), `instance` 240 (48 to 63; one was cancelled at 60 on
    2026-11-04, cause unestablished), `hermetic` 90 (9 to 16). The same rule one level
    down: a test's limit is at least four times its worst time on a GitHub runner
    (`scripts/lib/test_flags.ts`), where a test takes 1.5 to 4 times the developer
@@ -1357,9 +1331,7 @@ naming them: the gate is what keeps every reference inside the environment-bound
    - when a further registry is stood up, provision it in the list (see *The product
      image*) and dispatch the `release` channel for every existing tag.
 
-9. **The nightly full gate of gitdedalo** (owner-only): the deploy key, host line, URL
-   and the `gitdedalo-nightly` environment — *The nightly full gate* → runbook. Until
-   then every nightly carries a warning saying the full gate did not run.
+9. **The nightly push** (owner's machine): the schedule in *The nightly branch*.
 
 ## Activation runbook — the self-hosted tier (PRIVATE mirror)
 

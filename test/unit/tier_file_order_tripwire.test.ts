@@ -33,7 +33,15 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { shardOutcomeFile } from '../../scripts/lib/bun_test_verdict.ts';
 import { childEnv, REPO_ROOT, TIER_PATH } from '../../scripts/lib/parity_census.ts';
-import { emptyDrift, rerunCommand } from '../../scripts/lib/red_baseline.ts';
+import {
+	computeDrift,
+	driftCount,
+	emptyDrift,
+	memberView,
+	type RedBaseline,
+	rerunCommand,
+	runBaselineCli,
+} from '../../scripts/lib/red_baseline.ts';
 import { TEST_TIMEOUT_FLAG } from '../../scripts/lib/test_flags.ts';
 import {
 	ARGV_BUDGET_BYTES,
@@ -44,9 +52,11 @@ import {
 } from '../../scripts/lib/test_order.ts';
 import {
 	collectShardedRun,
+	contactFaultsIn,
 	isPlantedFile,
 	mergeRuns,
 	runTier,
+	SHARD_CONTACTS_LITERAL,
 	SHARD_PLAN_LITERAL,
 	SHARD_VERDICT_LITERAL,
 	shardedRunnerFaults,
@@ -57,11 +67,18 @@ import {
 import { makeKey, parseJunitCases } from '../../scripts/test_baseline.ts';
 import { candidateReports, judgeCandidate } from '../../scripts/test_baseline_compare.ts';
 import {
+	SHARD_CONTACTS_FILE,
 	SHARD_PLAN_FILE,
 	SHARD_VERDICT_FILE,
 	writeShardVerdict,
 } from '../../scripts/test_shard.ts';
-import { TIER_PATHS as UNIT_TIER_PATHS, unitCliIo } from '../../scripts/unit_baseline.ts';
+import {
+	loadBaseline,
+	mariadbStageFloors,
+	TIER_PATHS as UNIT_TIER_PATHS,
+	unitCliIo,
+	unitMembers,
+} from '../../scripts/unit_baseline.ts';
 import { testTreeSourceFiles } from '../helpers/test_tree_corpus.ts';
 
 const ROOT = resolve(import.meta.dir, '../..');
@@ -241,7 +258,7 @@ describe('6. the SHARDED measure — same list, disjoint merge, check-only', () 
 		const body = src.slice(src.indexOf('export function runTierSharded('));
 		expect(body).toContain('const files = tierFileArgs(paths, REPO_ROOT);');
 		expect(body).toMatch(/'scripts', 'test_shard\.ts'\)[\s\S]*\.\.\.files,/);
-		expect(body).toContain('return collectShardedRun(dir, proc.exitCode, bins);');
+		expect(body).toContain('const run = collectShardedRun(dir, proc.exitCode, bins);');
 		// Mirrored, not imported (see tier_run) — so pinned equal here.
 		expect(SHARD_PLAN_LITERAL).toBe(SHARD_PLAN_FILE);
 		expect(SHARD_VERDICT_LITERAL).toBe(SHARD_VERDICT_FILE);
@@ -445,6 +462,74 @@ describe('6. the SHARDED measure — same list, disjoint merge, check-only', () 
 		// --record-new is dispatched first and WRITES, whatever read flag stands beside it.
 		expect(() => unitCliIo(['--check', '--record-new', 'x', '--bins=4'])).toThrow(/CHECK-only/);
 		expect(() => unitCliIo(['--check', '--bins=x'])).toThrow(/positive integer/);
+	});
+
+	test('a PART of the tier is held to its own rows: a silent file, a lost case and a new red are each red', () => {
+		// Two files of the tier: the drift reads the member list against the disk.
+		const A = 'test/unit/tier_file_order_tripwire.test.ts';
+		const B = 'test/unit/tier_wiring_tripwire.test.ts';
+		const row = (tests: number) => ({ tests, skipped: 0, assertions: tests });
+		const real = loadBaseline();
+		const baseline: RedBaseline = {
+			...real,
+			files: { [A]: ['old red'] },
+			per_file: { [A]: row(3), [B]: row(2), 'test/unit/c.test.ts': row(5) },
+		};
+		const members = [A, B];
+		const view = memberView(baseline, members);
+		expect(Object.keys(view.per_file)).toEqual(members);
+		expect(view.measured.failing_files).toBe(1);
+		expect(view.measured.failing_tests).toBe(1);
+		// No red frozen: the runs below are green.
+		const green = memberView({ ...baseline, files: {} }, members);
+		const drift = (...runs: ReturnType<typeof run>[]) =>
+			computeDrift(unitMembers(members), mergeRuns(runs), green);
+		const whole = [run(A, 3, 0), run(B, 2, 0)];
+		// Two files are far under the tier's scan floors: the exact list stands in for them.
+		expect(driftCount(drift(...whole))).toBe(0);
+		expect(drift(whole[0] as never).vacuity).toEqual([
+			'1 of the 2 files of this part reported nothing.',
+			`FILES THAT REPORTED NO CASE AT ALL (1): ${B}`,
+		]);
+		expect(driftCount(drift(whole[0] as never, run(B, 1, 0)))).toBeGreaterThan(0);
+		expect(driftCount(drift(whole[0] as never, run(B, 2, 1)))).toBeGreaterThan(0);
+		// The MariaDB stage's half: the real baseline, the same verdict. An owned file that
+		// reported nothing is a fault, not an absence.
+		const owned = 'test/unit/restore_door_native.test.ts';
+		expect(mariadbStageFloors(mergeRuns([run('test/unit/x.test.ts', 1, 0)]), [owned])).toEqual([
+			expect.stringContaining(owned),
+		]);
+	});
+
+	test('a part never writes the baseline, and its contacts must have been measured', () => {
+		const lines: string[] = [];
+		const exit = new Error('exit');
+		expect(() =>
+			runBaselineCli(unitMembers(['./a.test.ts']), {
+				argv: [],
+				measure: () => {
+					throw new Error('measured');
+				},
+				log: (line: string) => lines.push(line),
+				error: (line: string) => lines.push(line),
+				exit: () => {
+					throw exit;
+				},
+			} as never),
+		).toThrow(exit);
+		expect(lines.join('\n')).toContain('REFUSING to write — this run holds 1 files of the tier');
+
+		expect(SHARD_CONTACTS_LITERAL).toBe(SHARD_CONTACTS_FILE);
+		const dir = mkdtempSync(join(tmpdir(), 'dedalo-contacts-'));
+		try {
+			expect(() => contactFaultsIn(dir)).toThrow(/never measured/);
+			writeFileSync(join(dir, SHARD_CONTACTS_LITERAL), '{}');
+			expect(() => contactFaultsIn(dir)).toThrow(/holds no fault list/);
+			writeFileSync(join(dir, SHARD_CONTACTS_LITERAL), '{"faults":["x touched it"]}');
+			expect(contactFaultsIn(dir)).toEqual(['x touched it']);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 
 	test('a drift names exactly the files to re-run, sorted and ./-prefixed', () => {

@@ -51,6 +51,7 @@
 		"baselines:bank": "bun run scripts/baselines_bank.ts",
 		"push:release-tag": "bun run scripts/lib/release_tag.ts check",
 		"push": "bun run scripts/push.ts",
+		"push:nightly": "bun run scripts/nightly_push.ts",
 		"prepare": "[ -z \"$CI\" ] && [ -z \"$DEDALO_CI_IMAGE\" ] && [ -f scripts/hooks/pre-push ] && [ \"$(git rev-parse --is-inside-work-tree 2>/dev/null)\" = true ] && [ -z \"$(git rev-parse --show-prefix 2>/dev/null)\" ] && { cur=\"$(git config --get core.hooksPath)\"; if [ -z \"$cur\" ]; then git config core.hooksPath scripts/hooks && echo 'prepare: pre-push gate installed (core.hooksPath=scripts/hooks)'; elif [ \"$cur\" != scripts/hooks ]; then echo \"prepare: core.hooksPath is '$cur', not scripts/hooks: the pre-push gate is NOT active\" >&2; fi; } || true",
 		"test:db:setup": "bun run scripts/test_db_setup.ts",
 		"seed:build": "bun run scripts/seed_build.ts",

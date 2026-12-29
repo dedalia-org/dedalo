@@ -45,7 +45,8 @@ export type { ParserContext, RuntimeParserFn } from './types.ts';
 export type ParserClassification = 'runtime' | 'rewriter';
 
 /**
- * EVERY fn name the old engine registered, classified. Enumerated 1:1 from
+ * EVERY fn name the old engine registered, classified, plus the v7-native ones
+ * (the gate's V7_NATIVE_FNS). Enumerated 1:1 from
  * the oracle registry (lib/parsers/index.ts:36-68) — the unit gate diffs the
  * two lists, so adding/removing a name there must be mirrored here.
  */
@@ -100,6 +101,8 @@ export const PARSER_CLASSIFICATION: ReadonlyMap<string, ParserClassification> = 
 	['parser_global::merge_columns', 'rewriter'],
 	// → a {kind:'system'} source step (single run-scoped timestamp)
 	['parser_global::publication_unix_timestamp', 'rewriter'],
+	// → FieldPlan.rdfElementTipo: the record's RDF document (plan/embedded_rdf.ts; v7 only)
+	['parser_global::rdf_document', 'rewriter'],
 ]);
 
 /**

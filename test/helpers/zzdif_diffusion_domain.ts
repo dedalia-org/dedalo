@@ -158,6 +158,10 @@ export const ZZDIF_DOMAIN_NAME = 'zzdif generic domain';
 export const ZZDIF_DOMAIN_TIPO = 'zzdif40';
 /** The sql element every plan-shape assertion is made against. */
 export const ZZDIF_ELEMENT = 'zzdif42';
+/** Its first table and that table's first two columns. */
+export const ZZDIF_TABLE = 'zzdif44';
+export const ZZDIF_TITLE_COLUMN = 'zzdif45';
+export const ZZDIF_CODE_COLUMN = 'zzdif46';
 /** The element that must FAIL to compile (unknown parser fn). */
 export const ZZDIF_BROKEN_ELEMENT = 'zzdif70';
 /** The primary section the resolver projects rows from. */
@@ -221,6 +225,9 @@ export const ZZDIF_RDF_SERVICE_NAME = 'zzdif_rdf';
 export const ZZDIF_RDF_SERVICE_TYPE = 931;
 export const ZZDIF_RDF_TYPE_SECTION = 'zzdif130';
 export const ZZDIF_RDF_OBJECT_SECTION = 'zzdif140';
+/** The title component of each. */
+export const ZZDIF_RDF_TYPE_TITLE = 'zzdif131';
+export const ZZDIF_RDF_OBJECT_TITLE = 'zzdif141';
 export const ZZDIF_RDF_TYPE_CLASS = 'zzdif151';
 /** The type section's var_uri component (the `code` the subject IRI ends with). */
 export const ZZDIF_RDF_CODE_COMPONENT = 'zzdif135';
@@ -1156,7 +1163,10 @@ function buildSituation(): Situation {
 							{ id: 1, value: 'Iberian denarius', lang: 'lg-eng' },
 						],
 						zzdif135: [{ id: 1, value: 'type-1', lang: 'lg-nolan' }],
-						zzdif138: [{ id: 1, value: 'Cabeza', lang: 'lg-spa' }],
+						zzdif138: [
+							{ id: 1, value: 'Cabeza', lang: 'lg-spa' },
+							{ id: 2, value: 'Jinete', lang: 'lg-spa' },
+						],
 					},
 					iri: {
 						zzdif132: [
@@ -1209,8 +1219,9 @@ function buildSituation(): Situation {
 									],
 								}
 							: {}),
-						// 941103 points at the full type through the OTHER portal (C14 control)
-						...(id === 941103
+						// 941103 and the unpublishable 941102 point at the full type through the
+						// OTHER portal (C14 control; the service_filter gates select among the three)
+						...(id === 941103 || id === ZZDIF_RDF_UNPUBLISHABLE_OBJECT
 							? {
 									zzdif145: [
 										{

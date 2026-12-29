@@ -150,6 +150,7 @@ const V7_NATIVE_FNS = [
 	'parser_locator::get_v6_section_id',
 	'parser_date::range_text',
 	'parser_text::strip_html',
+	'parser_global::rdf_document',
 ] as const;
 
 describe('parser classification (spec §5)', () => {

@@ -58,8 +58,8 @@ const NOT_A_BASELINE: Readonly<Record<string, { reason: string; runtime: boolean
 	},
 	'engineering/test_baseline/timings.json': {
 		reason:
-			'per-machine test timings for scripts/test_shard.ts partitioning (bun run test:timings) — an input to sharding, not a ratchet; never committed',
-		runtime: true,
+			'per-file times the db tier is split by (scripts/lib/db_tier_plan.ts, scripts/test_shard.ts) — scheduling only, never a verdict, so not a ratchet; committed since 2026-12-28 because every GitHub job must compute the same parts',
+		runtime: false,
 	},
 	'engineering/hermetic_timings.json': {
 		reason:

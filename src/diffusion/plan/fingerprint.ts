@@ -16,12 +16,20 @@ import type { PublicationPlan, ResolveStep } from './types.ts';
 const chainTipos = (chain: readonly ResolveStep[]): string[] =>
 	chain.flatMap((step) => ('tipo' in step ? [step.tipo] : []));
 
+/** The plan without its per-process ids, its embedded RDF plans included. */
+function planContent({ planId: _perProcess, embeddedRdf, ...content }: PublicationPlan): unknown {
+	if (embeddedRdf === undefined) return content;
+	return { ...content, embeddedRdf: Object.values(embeddedRdf).map(planContent) };
+}
+
 export async function planFingerprint(plan: PublicationPlan): Promise<string> {
-	const { planId: _perProcess, ...content } = plan;
+	const content = planContent(plan);
 	const nodeIds = new Set(
-		plan.sections.flatMap((section) =>
-			section.fields.flatMap((field) => [field.id, ...chainTipos(field.sourceChain)]),
-		),
+		[plan, ...Object.values(plan.embeddedRdf ?? {})]
+			.flatMap(({ sections }) => sections)
+			.flatMap((section) =>
+				section.fields.flatMap((field) => [field.id, ...chainTipos(field.sourceChain)]),
+			),
 	);
 	const properties: Record<string, unknown> = {};
 	for (const id of nodeIds) properties[id] = (await getNode(id))?.properties ?? null;

@@ -39,13 +39,19 @@ import {
 	listActiveJobs,
 } from '../../src/diffusion/jobs/queue.ts';
 import { pauseScheduler, resumeScheduler } from '../../src/diffusion/jobs/scheduler.ts';
+import type { MetaValueIR, ValueMeta } from '../../src/diffusion/parsers/types.ts';
 import { bumpOntologyRevision } from '../../src/diffusion/plan/cache.ts';
-import { compileElementPlan, PlanCompileError } from '../../src/diffusion/plan/compile.ts';
+import {
+	compileElementPlan,
+	PlanCompileError,
+	validateElementPlan,
+} from '../../src/diffusion/plan/compile.ts';
 import type { PublicationPlan, SectionPlan } from '../../src/diffusion/plan/types.ts';
 import {
 	buildVirtualDiffusionTree,
 	type VirtualDiffusionTree,
 } from '../../src/diffusion/plan/virtual_tree.ts';
+import { __test, fillTemplate } from '../../src/diffusion/resolve/rdf_graph.ts';
 import { RdfNamespaceTable } from '../../src/diffusion/resolve/rdf_graph_ir.ts';
 import { type ResolvedBatch, resolvePublication } from '../../src/diffusion/resolve/resolver.ts';
 import { runJob } from '../../src/diffusion/runner.ts';
@@ -68,6 +74,7 @@ import {
 	dropZzdifDomain,
 	ensureZzdifDomain,
 	ZZDIF_DOMAIN_NAME,
+	ZZDIF_ELEMENT,
 	ZZDIF_RDF_BASES,
 	ZZDIF_RDF_BROKEN_ELEMENT,
 	ZZDIF_RDF_CODE_COMPONENT,
@@ -76,6 +83,7 @@ import {
 	ZZDIF_RDF_LINK_COMPONENT,
 	ZZDIF_RDF_OBJECT_CLASS,
 	ZZDIF_RDF_OBJECT_SECTION,
+	ZZDIF_RDF_OBJECT_TITLE,
 	ZZDIF_RDF_REFERENCED_BY_PROPERTY,
 	ZZDIF_RDF_RELATION_LIST,
 	ZZDIF_RDF_SERVICE_NAME,
@@ -83,7 +91,9 @@ import {
 	ZZDIF_RDF_TYPE_CLASS,
 	ZZDIF_RDF_TYPE_IDS,
 	ZZDIF_RDF_TYPE_SECTION,
+	ZZDIF_RDF_TYPE_TITLE,
 	ZZDIF_RDF_UNPUBLISHABLE_OBJECT,
+	ZZDIF_TITLE_COLUMN,
 } from '../helpers/zzdif_diffusion_domain.ts';
 
 const RUN_STARTED_AT = 1_751_700_000;
@@ -96,7 +106,7 @@ const [FULL_TYPE, MINIMAL_TYPE] = ZZDIF_RDF_TYPE_IDS;
  * - subject = the dd1010 base titled with the class name + var_uri `code`;
  * - dc:title (dcterms IRI, EasyRdf's `dc` prefix) one literal PER LANG the
  *   record carries, tags stripped; ex:label text_format with the eng slot of
- *   the untranslated `${b}` filled from the main lang; ex:note php_formula
+ *   the untranslated `${b}` filled from the main lang, its two values joined by ' | '; ex:note php_formula
  *   {type:'empty'} on an empty condition;
  * - nmo:hasMint the stored IRI CONTAINING the `nomisma` base, case-insensitively
  *   (the other IRI ignored); start/end years typed gYear in their CANONICAL
@@ -105,7 +115,8 @@ const [FULL_TYPE, MINIMAL_TYPE] = ZZDIF_RDF_TYPE_IDS;
  *   2.5 weight a decimal; ex:id the section_id; ex:seeAlso `<nomisma base><code>`;
  * - nmo:hasObverse NESTS its portal resource (`#obverse` fragment last); the
  *   empty hasReverse portal produces NOTHING;
- * - void:inDataset a standalone typed resource with an empty body;
+ * - void:inDataset a standalone typed resource with an empty body, at the base IRI ALONE: one
+ *   dataset for every record, never one per section_id;
  * - the `rdf` link inlines the FIRST PUBLISHABLE linked object only (941102 is
  *   unpublishable and extends the cap), whose own link back to this type is
  *   the cycle — not rebuilt;
@@ -125,8 +136,8 @@ const FULL_TYPE_DOCUMENT = `<?xml version="1.0" encoding="utf-8" ?>
   <nmo:TypeSeriesItem rdf:about="https://example.test/type/type-1">
     <dc:title xml:lang="es">Denario ibérico</dc:title>
     <dc:title xml:lang="en">Iberian denarius</dc:title>
-    <ex:label xml:lang="es">Denario ibérico / Cabeza</ex:label>
-    <ex:label xml:lang="en">Iberian denarius / Cabeza</ex:label>
+    <ex:label xml:lang="es">Denario ibérico / Cabeza | Jinete</ex:label>
+    <ex:label xml:lang="en">Iberian denarius / Cabeza | Jinete</ex:label>
     <ex:note xml:lang="es">type-1</ex:note>
     <nmo:hasMint rdf:resource="http://NOMISMA.test/id/castulo"/>
     <nmo:hasStartDate rdf:datatype="http://www.w3.org/2001/XMLSchema#gYear">-0025</nmo:hasStartDate>
@@ -136,14 +147,14 @@ const FULL_TYPE_DOCUMENT = `<?xml version="1.0" encoding="utf-8" ?>
     <ex:seeAlso rdf:resource="http://nomisma.test/id/type-1"/>
     <nmo:hasObverse>
       <rdf:Description rdf:about="https://example.test/type/type-1#obverse">
-        <ex:legend xml:lang="es">Cabeza</ex:legend>
+        <ex:legend xml:lang="es">Cabeza | Jinete</ex:legend>
       </rdf:Description>
     </nmo:hasObverse>
 
     <ex:referencedBy xml:lang="es">941101</ex:referencedBy>
   </nmo:TypeSeriesItem>
 
-  <void:inDataset rdf:about="https://example.test/dataset/941001">
+  <void:inDataset rdf:about="https://example.test/dataset/">
   </void:inDataset>
 
   <nmo:NumismaticObject rdf:about="https://example.test/object/941101">
@@ -190,12 +201,50 @@ async function grantTypeSectionToScopedProfile(): Promise<void> {
 	clearAclIdentityCaches();
 }
 
-async function resolveTypes(maxLevels: number, principal?: Principal): Promise<ResolvedBatch[]> {
+/** The domain tree with one node's `process` replaced, in memory only. */
+function withProcess(target: string, process: Record<string, unknown>): VirtualDiffusionTree {
+	return {
+		...tree,
+		index: {
+			...tree.index,
+			nodeOf: async (tipo) => {
+				const node = await tree.index.nodeOf(tipo);
+				if (tipo !== target || node === null) return node;
+				return { ...node, properties: { ...node.properties, process } };
+			},
+		},
+	};
+}
+
+const withReferencedBy = (ddo_map: Record<string, unknown>[]): VirtualDiffusionTree =>
+	withProcess(ZZDIF_RDF_REFERENCED_BY_PROPERTY, { ddo_map });
+
+const referencedByField = (compiled: PublicationPlan) =>
+	compiled.sections
+		.flatMap((section) => section.fields)
+		.find((field) => field.id === ZZDIF_RDF_REFERENCED_BY_PROPERTY);
+
+/** The objects' title component, and a relation_list ddo narrowed by a stored filter. */
+const OBJECT_TITLE = ZZDIF_RDF_OBJECT_TITLE;
+const SERVICE_FILTER_DDO = {
+	tipo: ZZDIF_RDF_RELATION_LIST,
+	section_tipo: 'self',
+	parent: 'self',
+	section_filter: [ZZDIF_RDF_OBJECT_SECTION],
+	service_filter: { component_tipo: 'dd1578', title: 'ex:referencedBy', id: 'allowed' },
+};
+
+async function resolveTypes(
+	maxLevels: number,
+	principal?: Principal,
+	ofPlan: PublicationPlan = plan,
+	ofTree: VirtualDiffusionTree = tree,
+): Promise<ResolvedBatch[]> {
 	const batches: ResolvedBatch[] = [];
-	for await (const batch of resolvePublication(plan, {
+	for await (const batch of resolvePublication(ofPlan, {
 		sectionTipo: ZZDIF_RDF_TYPE_SECTION,
 		runStartedAt: RUN_STARTED_AT,
-		tree,
+		tree: ofTree,
 		maxLevels,
 		...(principal !== undefined ? { principal } : {}),
 	})) {
@@ -372,6 +421,46 @@ describe('compile: an rdf element compiles to a GRAPH plan', () => {
 		expect(compiled.degradations[0]?.message).toContain(`parent '${lost}'`);
 	});
 
+	test('service_filter compiles into the hop; the PHP config, a wrong shape, holder or model is refused', async () => {
+		const compiled = await compileElementPlan(ZZDIF_RDF_ELEMENT, {
+			tree: withReferencedBy([SERVICE_FILTER_DDO]),
+		});
+		expect(referencedByField(compiled)?.sourceChain[0]).toMatchObject({
+			kind: 'relation-hop',
+			sectionFilter: [ZZDIF_RDF_OBJECT_SECTION],
+			serviceFilter: { componentTipo: 'dd1578', title: 'ex:referencedBy', id: 'allowed' },
+		});
+		const refusal = async (ddo: Record<string, unknown>): Promise<string> => {
+			const report = await validateElementPlan(ZZDIF_RDF_ELEMENT, {
+				tree: withReferencedBy([ddo]),
+			});
+			expect(report.result).toBeNull();
+			return report.errors.join('\n');
+		};
+		const { service_filter, ...plain } = SERVICE_FILTER_DDO;
+		const php = { section_tipo: 'dd1010', process_fn: 'filter_locators', ...service_filter };
+		expect(await refusal({ ...plain, config: php })).toContain("as the ddo key 'service_filter'");
+		expect(await refusal({ ...plain, service_filter: { title: 'x', id: 'y' } })).toContain(
+			'must be {component_tipo, title, id}',
+		);
+		expect(
+			await refusal({ ...plain, service_filter: { ...service_filter, limit: '1' } }),
+		).toContain('must be {component_tipo, title, id}');
+		expect(
+			await refusal({ ...plain, service_filter: { ...service_filter, component_tipo: 'dd1014' } }),
+		).toContain('must be a component_json (got component_iri)');
+		expect(await refusal({ ...SERVICE_FILTER_DDO, tipo: ZZDIF_RDF_TYPE_TITLE })).toContain(
+			'is honoured on a relation_list ddo only',
+		);
+	});
+
+	test('service_filter outside an rdf element is refused: a column has no publication service', async () => {
+		const report = await validateElementPlan(ZZDIF_ELEMENT, {
+			tree: withProcess(ZZDIF_TITLE_COLUMN, { ddo_map: [SERVICE_FILTER_DDO] }),
+		});
+		expect(report.errors.join('\n')).toContain('is honoured in an RDF element only');
+	});
+
 	test('a malformed rdf element is REFUSED, every reason named at once', async () => {
 		let caught: unknown;
 		try {
@@ -499,6 +588,93 @@ describe('resolve: one published record → one graph document', () => {
 	});
 });
 
+describe('service_filter: the linking records a stored filter keeps', () => {
+	/** Matches the objects whose title contains one of `texts`. */
+	const titled = (...texts: string[]) => ({
+		$or: texts.map((q) => ({
+			q,
+			path: [
+				{
+					section_tipo: ZZDIF_RDF_OBJECT_SECTION,
+					component_tipo: OBJECT_TITLE,
+					model: 'component_input_text',
+				},
+			],
+		})),
+	});
+	const stored = (entry: unknown) => ({ 'ex:referencedBy': [{ id: 'other' }, entry] });
+
+	/** The ex:referencedBy literals (es) and the run's error lines, with `filters` stored. */
+	async function published(
+		filters: unknown,
+		ddos: Record<string, unknown>[] = [SERVICE_FILTER_DDO],
+	): Promise<{ values: string[]; errors: string[] }> {
+		await ensureRdfServicesRecord(ZZDIF_RDF_SERVICE_TYPE, ZZDIF_RDF_BASES, filters);
+		const filteredTree = withReferencedBy(ddos);
+		const filteredPlan = await compileElementPlan(ZZDIF_RDF_ELEMENT, { tree: filteredTree });
+		const batches = await resolveTypes(1, undefined, filteredPlan, filteredTree);
+		const document = documentsOf(batches).get(FULL_TYPE) ?? '';
+		return {
+			values: [...document.matchAll(/<ex:referencedBy xml:lang="es">([^<]*)</g)].map(
+				(match) => match[1] as string,
+			),
+			errors: batches.flatMap((batch) => batch.errors).map((error) => error.message),
+		};
+	}
+
+	afterAll(() => ensureRdfServicesRecord(ZZDIF_RDF_SERVICE_TYPE, ZZDIF_RDF_BASES));
+
+	const entry = (filter: unknown) => stored({ id: 'allowed', filter });
+	const FIRST = { ...SERVICE_FILTER_DDO, data_slice: { offset: 0, length: 1 } };
+	const TITLE = {
+		tipo: OBJECT_TITLE,
+		section_tipo: ZZDIF_RDF_OBJECT_SECTION,
+		parent: ZZDIF_RDF_RELATION_LIST,
+	};
+
+	test('only the records the filter matches are published', async () => {
+		expect(await published(entry(titled('941103')))).toEqual({ values: ['941103'], errors: [] });
+		expect(await published(entry(titled('no such title')))).toEqual({ values: [], errors: [] });
+	});
+
+	test('no entry of that title and id: every published linking record is there', async () => {
+		const every = { values: ['941101, 941103'], errors: [] };
+		expect(await published(undefined)).toEqual(every);
+		expect(await published({ 'ex:another': [] })).toEqual(every);
+		expect(await published(stored({ id: 'different' }))).toEqual(every);
+	});
+
+	test('several matches and data_slice: the lowest section_id, read through a child ddo', async () => {
+		const filters = entry(titled('941103', '941101'));
+		expect((await published(filters, [FIRST])).values).toEqual(['941101']);
+		expect((await published(filters, [FIRST, TITLE])).values).toEqual(['Moneda 941101']);
+	});
+
+	test('data_slice is applied before the publication check: an unpublished first match links nothing', async () => {
+		const filters = entry(titled('941103', String(ZZDIF_RDF_UNPUBLISHABLE_OBJECT)));
+		expect((await published(filters, [SERVICE_FILTER_DDO, TITLE])).values).toEqual([
+			'Moneda 941103',
+		]);
+		expect((await published(filters, [FIRST, TITLE])).values).toEqual([]);
+	});
+
+	test('a malformed entry never means "no filter": the property is empty and reported', async () => {
+		for (const filters of [
+			'text',
+			{ 'ex:referencedBy': 'text' },
+			stored({ id: 'allowed' }),
+			entry({ $or: [] }),
+			entry({ $or: ['text'] }),
+			entry({ $and: titled('941103').$or, ...titled('941101') }),
+		]) {
+			const { values, errors } = await published(filters);
+			expect(values, JSON.stringify(filters)).toEqual([]);
+			expect(errors.length, JSON.stringify(filters)).toBeGreaterThan(0);
+			expect(errors[0]).toContain('EMPTY until its definition is corrected');
+		}
+	});
+});
+
 /** Enqueue the rdf element over the type section, claim it, run it once. */
 async function enqueueAndRun(): Promise<string> {
 	const { job, attached } = await enqueueDiffusionJob({
@@ -608,4 +784,58 @@ describe('runJob: the rdf element publishes one file per record + the merged doc
 			await ensureRdfServicesRecord(ZZDIF_RDF_SERVICE_TYPE, ZZDIF_RDF_BASES);
 		}
 	}, 120_000);
+});
+
+// Hermetic: which values of a literal are ONE text (WC-2026-12-28-rdf-literal-joins-component-values).
+const textAtom = (
+	value: string,
+	meta: ValueMeta = {},
+	lang: string | null = 'lg-spa',
+): MetaValueIR => ({
+	kind: 'scalar',
+	value,
+	lang,
+	meta: { tipo: 'test52', sourceId: 'b', ...meta },
+});
+/** Read through a link to `record`, at `position` of its list. */
+const through = (record: string, position: number): ValueMeta => ({
+	readPath: [{ relation: 'test80', position, record }],
+});
+const textValues = (...atoms: MetaValueIR[]) =>
+	__test.textEntriesOf(atoms, 'test').map(({ value }) => value);
+
+describe('the values of one component are one text', () => {
+	test('joined in stored order; trimmed, an empty one left out', () => {
+		expect(textValues(textAtom('Turiazu '), textAtom(' '), textAtom('Turiasu'))).toEqual([
+			'Turiazu | Turiasu',
+		]);
+	});
+
+	test('a single value is published as stored', () => {
+		expect(textValues(textAtom(' Turiazu '))).toEqual([' Turiazu ']);
+	});
+
+	test('other languages, components, placeholders and linked records stay apart', () => {
+		expect(textValues(textAtom('a'), textAtom('b', {}, 'lg-eng'))).toEqual(['a', 'b']);
+		expect(textValues(textAtom('a'), textAtom('b', { tipo: 'test17' }))).toEqual(['a', 'b']);
+		expect(textValues(textAtom('a'), textAtom('b', { sourceId: 'c' }))).toEqual(['a', 'b']);
+		expect(
+			textValues(textAtom('a', through('test3_1', 0)), textAtom('b', through('test3_2', 1))),
+		).toEqual(['a', 'b']);
+		expect(
+			textValues(textAtom('a', through('test3_1', 0)), textAtom('b', through('test3_1', 1))),
+		).toEqual(['a', 'b']);
+	});
+
+	test('a template takes every value of the FIRST linked record, none of the second', () => {
+		const entries = __test.textEntriesOf(
+			[
+				textAtom('Turiazu', through('test3_1', 0)),
+				textAtom('Turiasu', through('test3_1', 0)),
+				textAtom('Sesars', through('test3_2', 1)),
+			],
+			'test',
+		);
+		expect(fillTemplate('MIB, ${b}, 109', entries, '')).toBe('MIB, Turiazu | Turiasu, 109');
+	});
 });

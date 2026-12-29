@@ -66,11 +66,8 @@
  *      Hub has no OIDC push federation and a self-hosted registry needs a robot
  *      token, so a mirror is impossible without a secret — the carve-out is exactly
  *      that wide and is judged by `secretReferenceFaults`, with a planted control
- *      for each way out of it. SECOND CARVE-OUT (2026-10-10): the `full_gate` job of
- *      nightly.yml, bound to `environment: gitdedalo-nightly`, for exactly the three
- *      GITDEDALO_* names (NIGHTLY_SECRETS), while nightly.yml is triggered by nothing
- *      but schedule / workflow_dispatch — the read-only deploy key that fetches the
- *      internal remote for the nightly full gate (rule 20).
+ *      for each way out of it. It is the ONE carve-out: the nightly job
+ *      that held a key to the internal remote was removed (owner ruling 2026-12-28).
  *  13. HOSTED TIERS NEED NO PRIVATE ENV (2026-08-25; generalized 2026-09-02 to
  *      every script an executing workflow runs, following `source` lines) —
  *      scripts/ci/db_tier.sh may contain NO command that requires ../private/.env. Its own header states
@@ -169,6 +166,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Glob } from 'bun';
+import { FULL_GATE_WORKFLOWS } from '../../scripts/ci/image_release.ts';
 import {
 	DRIVER_SCRIPT,
 	groupsFileName,
@@ -695,20 +693,16 @@ function blanketWriteFaults(
 
 /**
  * The workflows that may reference a secret (rule 11), each with the environment that must
- * guard it, the job it is confined to (null = any job declaring that environment), the
- * names it may use, and the triggers it may never have — or, with `onlyTriggers`, the
- * ONLY ones it may have. Two rows, each argued in the rule's comment; a third is a
- * deliberate edit of this gate.
+ * guard it, the names it may use, and the triggers it may never have. One row, argued in
+ * the rule's comment; a second is a deliberate edit of this gate.
  */
 interface SecretCarveOut {
 	workflow: string;
 	environment: string;
-	job: string | null;
 	declared: readonly string[];
 	/** Where `declared` comes from, for the fault message. */
 	declaredBy: string;
 	forbiddenTriggers: readonly string[];
-	onlyTriggers?: readonly string[];
 }
 const SECRET_WORKFLOW = 'image-release.yml';
 const SECRET_ENVIRONMENT = 'image-release';
@@ -719,34 +713,15 @@ const SECRET_FORBIDDEN_TRIGGERS = [
 	'workflow_run',
 	'schedule',
 ];
-/**
- * The nightly full gate of the internal remote (2026-10-10): the ONE job of nightly.yml that
- * fetches gitdedalo/master over SSH. Its names are declared HERE — there is no registry file
- * for them; the runbook (engineering/CI.md, The nightly full gate) names the same three.
- */
-const NIGHTLY_SECRET_WORKFLOW = 'nightly.yml';
-const NIGHTLY_SECRET_ENVIRONMENT = 'gitdedalo-nightly';
-const NIGHTLY_SECRET_JOB = 'full_gate';
-const NIGHTLY_SECRETS = ['GITDEDALO_DEPLOY_KEY', 'GITDEDALO_KNOWN_HOSTS', 'GITDEDALO_URL'] as const;
 
 function secretCarveOuts(releaseDeclared: readonly string[]): SecretCarveOut[] {
 	return [
 		{
 			workflow: SECRET_WORKFLOW,
 			environment: SECRET_ENVIRONMENT,
-			job: null,
 			declared: releaseDeclared,
 			declaredBy: 'engineering/image_registries.json',
 			forbiddenTriggers: SECRET_FORBIDDEN_TRIGGERS,
-		},
-		{
-			workflow: NIGHTLY_SECRET_WORKFLOW,
-			environment: NIGHTLY_SECRET_ENVIRONMENT,
-			job: NIGHTLY_SECRET_JOB,
-			declared: NIGHTLY_SECRETS,
-			declaredBy: 'NIGHTLY_SECRETS (this gate)',
-			forbiddenTriggers: ['pull_request', 'pull_request_target', 'workflow_run', 'push'],
-			onlyTriggers: ['schedule', 'workflow_dispatch'],
 		},
 	];
 }
@@ -769,8 +744,8 @@ function secretReferences(node: unknown): string[] {
 /**
  * Rule 11's judge, PURE: the faults of one workflow file's secret references. Outside the
  * carve-out workflows every reference is a fault; inside one, a reference outside its
- * environment-bound job (or outside its named job), a name it does not declare, and a
- * forbidden (or not-allowed) trigger on the file are faults. Read from the PARSED workflow
+ * environment-bound job, a name it does not declare, and a
+ * forbidden trigger on the file are faults. Read from the PARSED workflow
  * (RCZ-297): GitHub honours every YAML spelling of a trigger, a job key or an environment.
  */
 function secretReferenceFaults(
@@ -787,23 +762,12 @@ function secretReferenceFaults(
 	const faults = carve.forbiddenTriggers
 		.filter((trigger) => triggers.includes(trigger))
 		.map((trigger) => `${file}: holds secrets AND is triggered by \`${trigger}\``);
-	if (carve.onlyTriggers !== undefined)
-		for (const trigger of triggers.filter(
-			(t) => !carve.onlyTriggers?.includes(t) && !carve.forbiddenTriggers.includes(t),
-		))
-			faults.push(
-				`${file}: holds secrets AND is triggered by \`${trigger}\` (only ${carve.onlyTriggers.join(', ')})`,
-			);
 	const { jobs: _jobs, ...header } = parseWorkflow(src);
 	for (const name of secretReferences(header))
 		faults.push(`${file}: secret '${name}' outside any job`);
 	for (const [id, job] of workflowJobs(src)) {
 		const names = secretReferences(job);
 		if (names.length === 0) continue;
-		if (carve.job !== null && id !== carve.job)
-			faults.push(
-				`${file} job '${id}': references ${names.join(', ')} — only job '${carve.job}' may`,
-			);
 		if (jobEnvironment(job) !== carve.environment)
 			faults.push(
 				`${file} job '${id}': references ${names.join(', ')} without \`environment: ${carve.environment}\``,
@@ -972,23 +936,6 @@ function namesEnvironmentFromInput(job: YamlMap): boolean {
 	return /^\$\{\{\s*(?:github\.event\.)?inputs\.[\w-]+\s*\}\}$/.test(jobEnvironment(job) ?? '');
 }
 
-/** The `run: |` payload of the step with `id: <stepId>` inside a job block, dedented. */
-function stepRunBlock(jobBlock: string, stepId: string): string | null {
-	const step = jobBlock
-		.split(/\n(?= {6}- )/)
-		.find((chunk) => new RegExp(`^\\s*id:\\s*${stepId}\\s*$`, 'm').test(chunk));
-	if (step === undefined) return null;
-	const lines = step.split('\n');
-	const at = lines.findIndex((l) => /^ {8}run:\s*\|\s*$/.test(l));
-	if (at === -1) return null;
-	const body: string[] = [];
-	for (const line of lines.slice(at + 1)) {
-		if (line.trim() !== '' && !line.startsWith('          ')) break;
-		body.push(line.slice(10));
-	}
-	return `${body.join('\n')}\n`;
-}
-
 /** The hook's INTERNAL_REMOTE_IDS (empty when the line is absent or blank). */
 function hookInternalIds(hook: string): string[] {
 	return (hook.match(/^INTERNAL_REMOTE_IDS='([^']*)'$/m)?.[1] ?? '')
@@ -996,62 +943,26 @@ function hookInternalIds(hook: string): string[] {
 		.filter((id) => id !== '');
 }
 
+/** The branches `push:` names in a workflow. */
+function pushBranchesOf(workflow: string): string[] {
+	const branches = workflowEvents(workflow).get('push')?.branches;
+	return Array.isArray(branches) ? branches.map(String) : [];
+}
+
 /**
- * Rule 20's judge, PURE over the hook and nightly.yml. The pre-push hook gates an INTERNAL
- * push hermetic-only — honest only while nightly.yml's `full_gate` job runs the FULL gate
- * on the internal remote's master, carries its red to the run's verdict, reports it, and
- * reaches the remote with a pinned host key. A hook with no internal identity owes nothing.
+ * Rule 20's judge, PURE over the hook and the full gate's workflows. The pre-push hook gates
+ * an INTERNAL push, and the `nightly` branch itself, hermetic-only: honest only while each
+ * of those workflows runs on a push to `nightly`. A hook with no internal identity owes
+ * nothing.
  */
-function internalDowngradeFaults(hook: string, nightly: string | null): string[] {
+function internalDowngradeFaults(hook: string, gate: ReadonlyMap<string, string>): string[] {
 	if (hookInternalIds(hook).length === 0) return [];
-	if (nightly === null)
-		return ['the pre-push hook downgrades internal pushes but nightly.yml does not exist'];
-	const faults: string[] = [];
-	const jobs = jobBlocks(nightly);
-	const full = jobs.get('full_gate');
-	if (full === undefined)
-		return [
-			'nightly.yml has no `full_gate` job — internal pushes are hermetic-only and db/instance run NOWHERE for them',
-		];
-	const code = full
-		.split('\n')
-		.map((l) => l.trim())
-		.filter((l) => l !== '' && !l.startsWith('#'));
-	const gate = code.find((l) => /^bun run ci:local\b/.test(l));
-	if (gate === undefined) faults.push('nightly.yml full_gate: no `bun run ci:local` line');
-	else {
-		for (const flag of ['--docker', '--hermetic', '--db', '--instance', '--ref'])
-			if (!new RegExp(`(^|\\s)${flag}(\\s|$)`).test(gate))
-				faults.push(`nightly.yml full_gate: the gate lacks ${flag} — \`${gate}\``);
-		if (/\s--base\s/.test(gate))
-			faults.push('nightly.yml full_gate: --base makes the run a pull_request, not the push gate');
-		if (!/\|\|\s*rc=\$\?\s*$/.test(gate))
-			faults.push('nightly.yml full_gate: the gate status is not captured as `|| rc=$?`');
-	}
-	if (!code.some((l) => /rc=\$rc/.test(l)))
-		faults.push('nightly.yml full_gate: the gate rc is never written to the step outputs');
-	const exitStep =
-		/^ {10}RC:\s*\$\{\{\s*steps\.gate\.outputs\.rc\s*\}\}\s*$/m.test(full) &&
-		/^ {8}run:\s*exit "\$RC"\s*$/m.test(full);
-	if (!exitStep)
-		faults.push(
-			'nightly.yml full_gate: the gate rc is not carried to an `exit "$RC"` step — a red full gate would be a green run',
-		);
-	if (code.some((l) => /^continue-on-error:/.test(l)))
-		faults.push('nightly.yml full_gate: continue-on-error — a red full gate would be a green run');
-	if (/^ {4}if:/m.test(full))
-		faults.push('nightly.yml full_gate: a job-level `if:` — the nightly could skip it silently');
-	if (code.some((l) => /ssh-keyscan/.test(l)))
-		faults.push('nightly.yml full_gate: ssh-keyscan — the host key must be PINNED, never fetched');
-	if (!/StrictHostKeyChecking=yes/.test(full) || /StrictHostKeyChecking=(no|accept-new)/.test(full))
-		faults.push('nightly.yml full_gate: ssh does not run with StrictHostKeyChecking=yes');
-	const report = jobs.get('report');
-	if (report === undefined || !/^ {4}needs:.*\bfull_gate\b/m.test(report))
-		faults.push('nightly.yml report: does not need full_gate — a red full gate files no issue');
-	else
-		for (const read of ['needs.full_gate.result', 'needs.full_gate.outputs.sha'])
-			if (!report.includes(read)) faults.push(`nightly.yml report: never reads ${read}`);
-	return faults;
+	return FULL_GATE_WORKFLOWS.filter(
+		(file) => !pushBranchesOf(gate.get(file) ?? 'on: workflow_dispatch').includes('nightly'),
+	).map(
+		(file) =>
+			`${file} does not run on a push to \`nightly\` — internal pushes are hermetic-only and its tiers run NOWHERE for them`,
+	);
 }
 
 /**
@@ -1844,9 +1755,9 @@ describe('CI workflow tripwire', () => {
 		expect(allWorkflows.flatMap(({ rel, src }) => blanketWriteFaults(rel, src).faults)).toEqual([]);
 
 		// RULE 7c / 11 / 17 / 5 read the PARSED workflow (RCZ-297): every spelling GitHub
-		// honours must be seen on BOTH secret-bearing workflows. The line readers these
+		// honours must be seen on the secret-bearing workflow and on the nightly. The line readers these
 		// replaced answered "no such trigger" to all but the first.
-		for (const file of [SECRET_WORKFLOW, NIGHTLY_SECRET_WORKFLOW]) {
+		for (const file of [SECRET_WORKFLOW, 'nightly.yml']) {
 			const real = read(join('.github', 'workflows', file));
 			const body = (on: string): string => {
 				const mutated = real.replace(/^on:\n(?:(?: .*)?\n)+/m, `${on}\n\n`);
@@ -1867,16 +1778,15 @@ describe('CI workflow tripwire', () => {
 				]) {
 					const planted = body(on);
 					expect(workflowTriggers(planted), `${file} ${on}`).toContain(trigger);
-					const carved = secretReferenceFaults(
-						file,
-						planted,
-						secretCarveOuts(declaredSecretNames(loadImageRegistries())),
-					);
-					expect(carved.join('\n'), `${file} ${on}`).toContain(`triggered by \`${trigger}\``);
-					if (file === NIGHTLY_SECRET_WORKFLOW)
-						expect(nightlyFaults(planted, read('scripts/ci/hermetic.sh')).join('\n'), on).toContain(
-							`triggered by \`${trigger}\``,
-						);
+					const faults =
+						file === SECRET_WORKFLOW
+							? secretReferenceFaults(
+									file,
+									planted,
+									secretCarveOuts(declaredSecretNames(loadImageRegistries())),
+								)
+							: nightlyFaults(planted, read('scripts/ci/hermetic.sh'));
+					expect(faults.join('\n'), `${file} ${on}`).toContain(`triggered by \`${trigger}\``);
 				}
 			// ...and an `on:` nobody can read is never "no forbidden trigger".
 			expect(() => workflowTriggers(body('on:'))).toThrow('unreadable');
@@ -1956,37 +1866,26 @@ describe('CI workflow tripwire', () => {
 	// for names engineering/image_registries.json declares, and only while that
 	// workflow has no pull_request / pull_request_target / workflow_run / schedule
 	// trigger — each condition has a planted control below.
-	//
-	// THE SECOND CARVE-OUT (2026-10-10): the `full_gate` job of nightly.yml fetches the
-	// internal remote's master (gitdedalo) over SSH to run the full gate on it — the
-	// nightly home of the db/instance tiers the pre-push hook no longer runs on an
-	// internal push (rule 20). A deploy key cannot be anything but a secret. Legal only in
-	// that ONE job, only while it declares `environment: gitdedalo-nightly` (deployment
-	// branches: master only — owner setup, engineering/CI.md), only for the three
-	// GITDEDALO_* names, and only while nightly.yml is triggered by nothing but
-	// schedule / workflow_dispatch (no push, no PR, no workflow_run: fork or pushed code
-	// never runs beside it). Each condition has a planted control below.
+	// GitHub holds no key to the internal remote: nightly.yml references no secret at all.
 	//
 	// Matched as the EXPRESSION, not a bare substring, so these files stay free to
 	// DISCUSS the posture in their headers — the same courtesy rule 5 extends to
 	// the phrase "self-hosted".
-	test('no .github/workflows/ file references a secret, except the two environment-bound carve-outs (rule 11)', () => {
+	test('no .github/workflows/ file references a secret, except the environment-bound release carve-out (rule 11)', () => {
 		const declared = declaredSecretNames(loadImageRegistries());
 		const carveOuts = secretCarveOuts(declared);
 		// Anti-vacuity: the allowlist is read from the list, and each carve-out is in use.
 		expect(declared.length).toBeGreaterThanOrEqual(2);
 		const release = read(join('.github', 'workflows', SECRET_WORKFLOW));
 		expect(secretReferences(parseWorkflow(release)).length).toBeGreaterThanOrEqual(2);
-		const nightly = read(join('.github', 'workflows', NIGHTLY_SECRET_WORKFLOW));
-		expect([...new Set(secretReferences(parseWorkflow(nightly)))].sort()).toEqual(
-			[...NIGHTLY_SECRETS].sort(),
-		);
+		const nightly = read(join('.github', 'workflows', 'nightly.yml'));
+		expect(secretReferences(parseWorkflow(nightly))).toEqual([]);
 		const offenders = workflowFiles.flatMap((file) =>
 			secretReferenceFaults(file, read(join('.github', 'workflows', file)), carveOuts),
 		);
 		expect(
 			offenders,
-			'A secret reference in the EXECUTED tier of a public repo is a standing invitation: one trigger change and fork-PR code runs with it populated. A test tier needs none — hardcode the throwaway service password, and put anything genuinely secret in .github/workflows-selfhosted/ for the private mirror. The ONLY exceptions are the environment-bound publish job of image-release.yml (names from engineering/image_registries.json) and the environment-bound full_gate job of nightly.yml (the GITDEDALO_* names):',
+			'A secret reference in the EXECUTED tier of a public repo is a standing invitation: one trigger change and fork-PR code runs with it populated. A test tier needs none — hardcode the throwaway service password, and put anything genuinely secret in .github/workflows-selfhosted/ for the private mirror. The ONLY exception is the environment-bound publish job of image-release.yml (names from engineering/image_registries.json):',
 		).toEqual([]);
 
 		// Controls — each way out of the carve-out must be seen.
@@ -2045,48 +1944,20 @@ describe('CI workflow tripwire', () => {
 			planted(/^jobs:$/m, 'jobs:\n  call:\n    uses: ./x.yml\n    secrets: inherit').join(),
 		).toContain("job 'call'");
 
-		// Controls on the nightly carve-out.
-		const plantedNightly = (from: string | RegExp, to: string): string[] => {
-			const mutated = nightly.replace(from, to);
-			expect(mutated === nightly, `control did not apply: ${String(from)}`).toBe(false);
-			return secretReferenceFaults(NIGHTLY_SECRET_WORKFLOW, mutated, carveOuts);
-		};
-		// (g) a GITDEDALO secret in ANOTHER job of nightly.yml (check runs the audit)
-		expect(
-			plantedNightly(
-				/^( {10}WARN_DAYS: .*)$/m,
-				'$1\n          LEAK: ${{ secrets.GITDEDALO_DEPLOY_KEY }}',
-			).join(),
-		).toContain("job 'check'");
-		// (h) the environment removed from full_gate
-		expect(plantedNightly(/^ {4}environment: gitdedalo-nightly\n/m, '').join()).toContain(
-			"job 'full_gate'",
-		);
-		// (i) an undeclared name in full_gate
-		expect(
-			plantedNightly(
-				/^( {10}GITDEDALO_URL: .*)$/m,
-				'$1\n          OTHER: ${{ secrets.NPM_TOKEN }}',
-			).join(),
-		).toContain("'NPM_TOKEN' is not declared");
-		// (j) a push / pull_request / any other trigger on nightly.yml
-		for (const trigger of ['push', 'pull_request', 'issue_comment'])
-			expect(
-				plantedNightly(/^ {2}workflow_dispatch:$/m, `  ${trigger}:\n  workflow_dispatch:`).join(),
-			).toContain(`\`${trigger}\``);
-		// (k) the release names are NOT legal in the nightly, nor the nightly's in the release
-		expect(
-			plantedNightly(
-				/^( {10}GITDEDALO_URL: .*)$/m,
-				`$1\n          X: \${{ secrets.${name} }}`,
-			).join(),
-		).toContain('is not declared');
-		expect(
-			planted(
-				/^( {10}RUN_ID: .*)$/m,
-				'$1\n          X: ${{ secrets.GITDEDALO_DEPLOY_KEY }}',
-			).join(),
-		).toContain("'GITDEDALO_DEPLOY_KEY' is not declared");
+		// (g) a key to the internal remote put back in the nightly, with or without an
+		// environment of its own, and a DECLARED release name there
+		for (const secret of ['GITDEDALO_DEPLOY_KEY', name])
+			for (const environment of ['', '    environment: gitdedalo-nightly\n']) {
+				const mutated = nightly.replace(
+					/^jobs:$/m,
+					`jobs:\n  fetch:\n${environment}    env:\n      KEY: \${{ secrets.${secret} }}`,
+				);
+				expect(mutated).not.toBe(nightly);
+				expect(
+					secretReferenceFaults('nightly.yml', mutated, carveOuts),
+					`${secret} ${environment}`,
+				).toHaveLength(1);
+			}
 	});
 
 	// Rule 12 (2026-08-25) — container images are DIGEST-pinned. Rule 8 above
@@ -2540,7 +2411,10 @@ describe('CI workflow tripwire', () => {
 		expect(unshared(job('2', ''))).toEqual({ sharded: ['db'], blind: ['db'] });
 		expect(unshared(job('1', ''))).toEqual({ sharded: [], blind: [] });
 
-		expect(unshared(read('.github/workflows/db.yml'))).toEqual({ sharded: ['db'], blind: [] });
+		expect(unshared(read('.github/workflows/db.yml'))).toEqual({
+			sharded: ['db_part'],
+			blind: [],
+		});
 	});
 
 	// A parallel hash join keeps its table in /dev/shm, 64 MB by default in a container:
@@ -2587,19 +2461,19 @@ describe('CI workflow tripwire', () => {
 	// measurements, a red either way. The leg is what this option exists for.
 	test('the GitHub db job container runs with --pid=host (a root PID 1, as ci:local has)', () => {
 		const dbJobOptions = (src: string): string | null => {
-			const job = src.match(/^ {2}db:\s*(?:#.*)?\n((?:(?: {4}.*)?\n)*)/m)?.[1] ?? '';
+			const job = src.match(/^ {2}db_part:\s*(?:#.*)?\n((?:(?: {4}.*)?\n)*)/m)?.[1] ?? '';
 			const container = job.match(/^ {4}container:\s*(?:#.*)?\n((?:(?: {6}.*)?\n)*)/m)?.[1] ?? '';
 			return container.match(/^ {6}options:\s*([^\n#]*)/m)?.[1]?.trim() ?? null;
 		};
 		// Controls: present → found; absent, or on another job → not.
 		const job = (name: string, options: string) =>
 			`jobs:\n  ${name}:\n    container:\n      image: x\n      # note\n      options: ${options}\n    steps:\n      - run: true\n`;
-		expect(dbJobOptions(job('db', '--user 1001 --pid=host'))).toContain('--pid=host');
-		expect(dbJobOptions(job('db', '--user 1001'))).not.toContain('--pid=host');
+		expect(dbJobOptions(job('db_part', '--user 1001 --pid=host'))).toContain('--pid=host');
+		expect(dbJobOptions(job('db_part', '--user 1001'))).not.toContain('--pid=host');
 		expect(dbJobOptions(job('instance', '--user 1001 --pid=host'))).toBeNull();
 
 		const options = dbJobOptions(read('.github/workflows/db.yml'));
-		expect(options, 'db.yml has a `db:` job with container options').not.toBeNull();
+		expect(options, 'db.yml has a `db_part:` job with container options').not.toBeNull();
 		expect(options?.split(/\s+/)).toContain('--pid=host');
 		expect(options?.split(/\s+/)).toContain('1001');
 	});
@@ -2626,7 +2500,7 @@ describe('CI workflow tripwire', () => {
 		};
 		const HOSTED: Record<string, [string, string]> = {
 			hermetic: ['.github/workflows/ci.yml', 'hermetic'],
-			db: ['.github/workflows/db.yml', 'db'],
+			db: ['.github/workflows/db.yml', 'db_part'],
 			instance: ['.github/workflows/db.yml', 'instance'],
 		};
 		expect(Object.keys(HOSTED).sort()).toEqual(TIERS.map((tier) => tier.id).sort());
@@ -2637,7 +2511,7 @@ describe('CI workflow tripwire', () => {
 			);
 		}
 		// leg D's own need: the db job has one (anti-vacuity)
-		expect(jobGroups('.github/workflows/db.yml', 'db').length).toBeGreaterThan(0);
+		expect(jobGroups('.github/workflows/db.yml', 'db_part').length).toBeGreaterThan(0);
 		// the driver applies the tier's file, never a fixed set
 		expect(DRIVER_SCRIPT).toContain('setpriv --reuid=1001 --regid=0 "$tier_groups" --');
 		expect(DRIVER_SCRIPT).not.toMatch(/--groups=\d/);
@@ -3871,160 +3745,32 @@ describe('CI workflow tripwire', () => {
 	});
 
 	/**
-	 * Rule 20 — THE INTERNAL DOWNGRADE HAS A NIGHTLY HOME (2026-10-10).
+	 * Rule 20 — THE INTERNAL DOWNGRADE HAS A NIGHTLY HOME (2026-10-10; the branch, 2026-12-28).
 	 *
-	 * scripts/hooks/pre-push gates a push to the internal remote (gitdedalo, identified by
-	 * URL) hermetic-only. That is honest only while nightly.yml's `full_gate` job runs the
-	 * full gate on gitdedalo/master every night, fails the run when it is red, reports it in
-	 * the ci-nightly issue with the sha, and reaches the remote with a pinned host key. The
-	 * judge is `internalDowngradeFaults`; the fetch step is EXECUTED below with stubbed
-	 * git / ssh-keyscan: without its secrets it must SKIP LOUDLY (exit 0, state=skipped, the
-	 * three names); with them it must pin the host key from the secret, never keyscan, and
-	 * leave no key file behind.
+	 * scripts/hooks/pre-push gates a push to the internal remote hermetic-only. The full gate
+	 * of that work is GitHub's, on the `nightly` branch `bun run push:nightly` sends it to:
+	 * every workflow a landing branch is judged by (FULL_GATE_WORKFLOWS) must run on a push
+	 * there. What the push itself does is pre_push_gate_native's, by outcome.
 	 */
-	test('the hook’s internal hermetic-only downgrade has a nightly full-gate home that fails, reports and pins the host (rule 20)', () => {
+	test('the hook’s internal hermetic-only downgrade has its full gate on the nightly branch (rule 20)', () => {
 		const hook = read('scripts/hooks/pre-push');
-		const nightly = read('.github/workflows/nightly.yml');
+		const gate = new Map(
+			FULL_GATE_WORKFLOWS.map((file) => [file as string, read(join('.github', 'workflows', file))]),
+		);
 		expect(
 			hookInternalIds(hook).length,
 			'anti-vacuity: the hook has no internal identity',
 		).toBeGreaterThan(0);
-		expect(internalDowngradeFaults(hook, nightly)).toEqual([]);
-
-		const plant = (from: string | RegExp, to: string) => {
-			const mutated = nightly.replace(from, to);
-			expect(mutated, `control did not apply: ${String(from)}`).not.toBe(nightly);
-			return internalDowngradeFaults(hook, mutated).join('\n');
-		};
-		expect(internalDowngradeFaults(hook, null).join()).toContain('does not exist');
-		expect(plant(/^ {2}full_gate:$/m, '  other_gate:')).toContain('no `full_gate` job');
-		expect(
-			plant(/(ci:local --docker --hermetic) --db( --instance --ref "\$SHA")/, '$1$2'),
-		).toContain('lacks --db');
-		expect(plant(/(--hermetic --db) --instance( --ref "\$SHA")/, '$1$2')).toContain(
-			'lacks --instance',
-		);
-		// The LAST `exit "$RC"` is full_gate's (check carries the audit's the same way).
-		expect(plant(/run: exit "\$RC"(?![\s\S]*run: exit "\$RC")/, 'run: echo "$RC"')).toContain(
-			'not carried',
-		);
-		expect(plant(/^( {4}environment: gitdedalo-nightly)$/m, '$1\n    if: false')).toContain(
-			'job-level `if:`',
-		);
-		expect(plant(/StrictHostKeyChecking=yes/, 'StrictHostKeyChecking=accept-new')).toContain(
-			'StrictHostKeyChecking',
-		);
-		expect(
-			plant(
-				/^( {10}mkdir -m 700 .*)$/m,
-				'$1\n          ssh-keyscan host >> "$ssh_dir/known_hosts"',
-			),
-		).toContain('ssh-keyscan');
-		expect(
-			plant(
-				'needs: [check, image_pin, cosign_pin, full_gate]',
-				'needs: [check, image_pin, cosign_pin]',
-			),
-		).toContain('does not need full_gate');
-		// A hook with no internal identity owes no nightly.
-		expect(
-			internalDowngradeFaults(
-				hook.replace(/^INTERNAL_REMOTE_IDS='[^']*'$/m, "INTERNAL_REMOTE_IDS=''"),
-				null,
-			),
-		).toEqual([]);
-
-		// EXECUTED: the fetch step.
-		const fetch = stepRunBlock(jobBlocks(nightly).get('full_gate') ?? '', 'fetch');
-		expect(fetch, 'full_gate has no `id: fetch` step with a `run: |` block').not.toBeNull();
-		const scratch = mkdtempSync(join(tmpdir(), 'dedalo-nightly-fetch-'));
-		try {
-			const bin = join(scratch, 'bin');
-			const runnerTemp = join(scratch, 'rt');
-			for (const dir of [bin, runnerTemp]) Bun.spawnSync(['mkdir', '-p', dir]);
-			const log = join(scratch, 'calls.log');
-			writeFileSync(
-				join(bin, 'git'),
-				[
-					'#!/bin/bash',
-					`printf 'git %s\\n' "$*" >> '${log}'`,
-					'if [ "$1" = fetch ]; then',
-					`  printf 'ssh %s\\n' "$GIT_SSH_COMMAND" >> '${log}'`,
-					'  kh="$(printf "%s" "$GIT_SSH_COMMAND" | sed -n "s/.*UserKnownHostsFile=\\([^ ]*\\).*/\\1/p")"',
-					`  printf 'kh %s\\n' "$(cat "$kh")" >> '${log}'`,
-					'  exit "${STUB_FETCH_CODE:-0}"',
-					'fi',
-					'if [ "$1" = rev-parse ]; then echo 0123456789abcdef0123456789abcdef01234567; fi',
-					'exit 0',
-					'',
-				].join('\n'),
-				{ mode: 0o755 },
-			);
-			writeFileSync(join(bin, 'ssh-keyscan'), `#!/bin/sh\necho keyscan >> '${log}'\n`, {
-				mode: 0o755,
-			});
-			const runFetch = (env: Record<string, string>) => {
-				const out = join(scratch, `out-${Math.random().toString(36).slice(2)}`);
-				writeFileSync(out, '');
-				rmSync(join(runnerTemp, 'gitdedalo-ssh'), { recursive: true, force: true });
-				rmSync(log, { force: true });
-				const r = Bun.spawnSync(['bash', '-c', fetch as string], {
-					cwd: scratch,
-					env: {
-						PATH: `${bin}:/usr/bin:/bin`,
-						RUNNER_TEMP: runnerTemp,
-						GITHUB_OUTPUT: out,
-						...env,
-					},
-					stdout: 'pipe',
-					stderr: 'pipe',
-				});
-				return {
-					code: r.exitCode,
-					stdout: r.stdout.toString(),
-					outputs: readFileSync(out, 'utf8'),
-					calls: existsSync(log) ? readFileSync(log, 'utf8') : '',
-				};
-			};
-			// (1) no secrets → loud skip, exit 0, every missing name said, nothing fetched.
-			const skipped = runFetch({});
-			expect(skipped.code).toBe(0);
-			expect(skipped.outputs).toContain('state=skipped');
-			for (const name of NIGHTLY_SECRETS) expect(skipped.outputs).toContain(name);
-			expect(skipped.stdout).toContain('::error title=full gate NOT RUN::');
-			expect(skipped.calls).not.toContain('git fetch');
-			// (2) one secret missing is still a skip that names it.
-			const partial = runFetch({ GITDEDALO_DEPLOY_KEY: 'k', GITDEDALO_URL: 'ssh://x/y' });
-			expect(partial.outputs).toContain('state=skipped');
-			expect(partial.outputs).toContain('GITDEDALO_KNOWN_HOSTS');
-			// (3) all secrets → the pinned host line is THE known_hosts, strict, no keyscan,
-			// the gated sha recorded, and no key file survives the step.
-			const secrets = {
-				GITDEDALO_DEPLOY_KEY:
-					'-----BEGIN OPENSSH PRIVATE KEY-----\nstub\n-----END OPENSSH PRIVATE KEY-----',
-				GITDEDALO_KNOWN_HOSTS: '[pinned.example]:2222 ssh-ed25519 AAAAstub',
-				GITDEDALO_URL: 'ssh://git@pinned.example:2222/srv/repo.git',
-			};
-			const ran = runFetch(secrets);
-			expect(ran.code).toBe(0);
-			expect(ran.outputs).toContain('state=ran');
-			expect(ran.outputs).toContain('sha=0123456789abcdef0123456789abcdef01234567');
-			expect(ran.calls).toContain('kh [pinned.example]:2222 ssh-ed25519 AAAAstub');
-			expect(ran.calls).toMatch(/StrictHostKeyChecking=yes/);
-			expect(ran.calls).toMatch(/GlobalKnownHostsFile=\/dev\/null/);
-			expect(ran.calls).not.toContain('keyscan');
-			expect(ran.calls).toContain(
-				'git checkout --quiet --detach 0123456789abcdef0123456789abcdef01234567',
-			);
-			expect(existsSync(join(runnerTemp, 'gitdedalo-ssh'))).toBe(false);
-			// (4) a refused fetch is RED (exit 1, state=failed), never a skip.
-			const refused = runFetch({ ...secrets, STUB_FETCH_CODE: '128' });
-			expect(refused.code).toBe(1);
-			expect(refused.outputs).toContain('state=failed');
-			expect(existsSync(join(runnerTemp, 'gitdedalo-ssh'))).toBe(false);
-		} finally {
-			rmSync(scratch, { recursive: true, force: true });
+		expect(internalDowngradeFaults(hook, gate)).toEqual([]);
+		for (const [file, text] of gate) {
+			const dark = text.replace(/^( {4}branches: \[.*), nightly\]$/m, '$1]');
+			expect(dark, file).not.toBe(text);
+			expect(internalDowngradeFaults(hook, new Map(gate).set(file, dark)).join()).toContain(file);
 		}
+		expect(internalDowngradeFaults(hook, new Map())).toHaveLength(gate.size);
+		// A hook with no internal identity owes no nightly.
+		const owing = hook.replace(/^INTERNAL_REMOTE_IDS='[^']*'$/m, "INTERNAL_REMOTE_IDS=''");
+		expect(internalDowngradeFaults(owing, new Map())).toEqual([]);
 	});
 
 	/** Run a workflow step's own script in `scratch`, the programs of `stubs` first on PATH. */
@@ -4059,11 +3805,11 @@ describe('CI workflow tripwire', () => {
 		return run;
 	}
 
-	test('the nightly report: every job not green is reported, and only four greens close the issue (rule 20, RDA-1692)', () => {
+	test('the nightly report: every job not green is reported, and only three greens close the issue (rule 20, RDA-1692)', () => {
 		const script = namedStep('nightly.yml', 'report', 'Open, update or close the ci-nightly issue');
 		const scratch = mkdtempSync(join(tmpdir(), 'dedalo_nightly_report_'));
-		/** What `gh` was asked to do to the open issue 7, over the four jobs' results. */
-		const report = (check: string, pin: string, cosign: string, full: string) => {
+		/** What `gh` was asked to do to the open issue 7, over the three jobs' results. */
+		const report = (check: string, pin: string, cosign: string) => {
 			const log = join(scratch, 'gh.log');
 			writeFileSync(log, '');
 			rmSync(join(scratch, 'issue.md'), { force: true });
@@ -4074,10 +3820,6 @@ describe('CI workflow tripwire', () => {
 				CHECK_RESULT: check,
 				PIN_RESULT: pin,
 				COSIGN_RESULT: cosign,
-				FULL_RESULT: full,
-				FULL_STATE: 'ran',
-				FULL_SHA: 'abc123',
-				FULL_REDS: full === 'failure' ? '["db tier"]' : '',
 				SUMMARY:
 					check === 'cancelled' ? '' : '{"verdict":"green","problems":[],"warnings":[],"notes":[]}',
 				RUN_URL: 'https://ci.example/run',
@@ -4095,21 +3837,19 @@ describe('CI workflow tripwire', () => {
 		};
 		try {
 			const [ok, red, cut] = ['success', 'failure', 'cancelled'];
-			expect(report(ok, ok, ok, ok).closed).toBe(true);
-			// a red full gate is not lost with a check cut at its time cap
-			const lost = report(cut, ok, ok, red);
+			expect(report(ok, ok, ok).closed).toBe(true);
+			// a red pin is not lost with a check cut at its time cap
+			const lost = report(cut, red, ok);
 			expect(lost.closed).toBe(false);
 			expect(lost.written, lost.calls).toBe(true);
-			expect(lost.body).toContain('abc123');
-			expect(lost.body).toContain('db tier');
+			expect(lost.body).toContain('CI image pin is behind');
 			// each job that never finished keeps the issue open and is named
 			for (const [results, named] of [
-				[[cut, ok, ok, ok], 'audit was NOT MEASURED'],
-				[[ok, cut, ok, ok], 'CI image pin was NOT MEASURED'],
-				[[ok, ok, 'skipped', ok], 'cosign pin was NOT MEASURED'],
-				[[ok, ok, ok, cut], 'FULL GATE'],
+				[[cut, ok, ok], 'audit was NOT MEASURED'],
+				[[ok, cut, ok], 'CI image pin was NOT MEASURED'],
+				[[ok, ok, 'skipped'], 'cosign pin was NOT MEASURED'],
 			] as [string[], string][]) {
-				const seen = report(...(results as [string, string, string, string]));
+				const seen = report(...(results as [string, string, string]));
 				expect({ results, closed: seen.closed, written: seen.written }).toEqual({
 					results,
 					closed: false,
@@ -4117,7 +3857,7 @@ describe('CI workflow tripwire', () => {
 				});
 				expect(seen.body).toContain(named);
 			}
-			expect(report(cut, cut, cut, cut).calls).toBe('');
+			expect(report(cut, cut, cut).calls).toBe('');
 		} finally {
 			rmSync(scratch, { recursive: true, force: true });
 		}
@@ -4275,7 +4015,8 @@ for a in "$@"; do case "$a" in *:/cfg:ro) cat "\${a%:/cfg:ro}/gitleaks.toml" >> 
 	 * numbers; it does NOT prove a cap fits the work (a tier can outgrow a cap
 	 * while this stays green) and it must not stop a measured re-pin DOWN after
 	 * sharding. The values (owner ruling 2026-12-28: a cap leaves a wide margin):
-	 * db 300 (complete 2-bin runs took 99, 118, 122 and 130 min), instance 240
+	 * db_part 300 (the whole tier in one job took 99 to 130 min; a part has not been
+	 * measured on GitHub yet), instance 240
 	 * (complete runs took 48 to 63 min; the 2026-11-04 run was cancelled at 60). A re-pin changes the number
 	 * HERE with its measurement; the fit itself is the run's `TOOK` lines.
 	 */
@@ -4284,8 +4025,8 @@ for a in "$@"; do case "$a" in *:/cfg:ro) cat "\${a%:/cfg:ro}/gitleaks.toml" >> 
 			jobs: Record<string, { 'timeout-minutes'?: number }>;
 		};
 		expect(
-			workflow.jobs.db?.['timeout-minutes'],
-			'db job timeout-minutes — complete 2-bin runs took 99 to 130 min; 300 is the current cap',
+			workflow.jobs.db_part?.['timeout-minutes'],
+			'db_part job timeout-minutes — complete 2-bin runs took 99 to 130 min; 300 is the current cap',
 		).toBe(300);
 		expect(
 			workflow.jobs.instance?.['timeout-minutes'],

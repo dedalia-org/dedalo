@@ -94,6 +94,7 @@ import {
 import { currentOntologyRevision } from './cache.ts';
 import { COLUMN_FORMATS_KEY, columnFormatsOf, withSourceFormats } from './column_formats.ts';
 import { columnNameErrors } from './column_names.ts';
+import { compileEmbeddedRdf, rdfColumnOf } from './embedded_rdf.ts';
 import { KNOWN_FORMATS, TABLE_FORMATS } from './formats.ts';
 import { globalCoWriters, globalRowWriterErrors } from './global_row_writers.ts';
 import {
@@ -109,6 +110,7 @@ import {
 	type RdfCompileContext,
 	rdfLinkErrors,
 } from './rdf_compile.ts';
+import { compileServiceFilter } from './service_filter_compile.ts';
 import { sourceTableOwnerErrors } from './source_table_owners.ts';
 import type {
 	ColumnDef,
@@ -117,6 +119,7 @@ import type {
 	ParserStepConfig,
 	PlanDegradation,
 	PublicationPlan,
+	RdfElementPlan,
 	ResolveStep,
 	SectionPlan,
 	TargetAddress,
@@ -261,6 +264,8 @@ interface DdoEntry {
 	sectionFilter?: string[];
 	/** relation_list component_filter (relation-origin whitelist). */
 	componentFilter?: string[];
+	/** relation_list `service_filter`, VERBATIM — judged with its model (compileServiceFilter). */
+	serviceFilter?: unknown;
 	/** ddo data_slice — array_slice(offset, length) over the hop's locators. */
 	dataSlice?: { offset: number; length?: number };
 	/** relation_list 'dato_full': publish each referencing section once. */
@@ -348,6 +353,7 @@ function buildDdoMap(
 				lang: typeof ddo.lang === 'string' && ddo.lang !== '' ? ddo.lang : undefined,
 				sectionFilter: stringArrayOf(ddo.section_filter),
 				componentFilter: stringArrayOf(ddo.component_filter),
+				serviceFilter: ddo.service_filter,
 				dataSlice: dataSliceOf(ddo.data_slice),
 				dedupeSections: ddo.dedupe_sections === true ? true : undefined,
 				labelExpansion: ddo.label !== undefined && ddo.label !== '' ? true : undefined,
@@ -403,8 +409,9 @@ const RELATION_LIST_CONFIG_KEYS: ReadonlySet<string> = new Set([
  * (one `from_component_tipo` locator per tipo) — class.relation_list.php
  * :1278-1302. Those two keys are what compiles; everything else is REFUSED,
  * never ignored: a `config` on a non-relation_list ddo (PHP read none), a key
- * outside the pair (the PHP `resolve_configuration` dd1010 lookup +
- * `filter_locators` SQO are NOT ported), a value that is not a list of tipos.
+ * outside the pair (the PHP `resolve_configuration` + `filter_locators` shape is
+ * written as ddo keys: `service_filter`, and child ddos instead of
+ * `result.ddo_map`), a value that is not a list of tipos.
  * Null = refused (recorded); `{}` = no config.
  */
 function relationListConfigFilters(
@@ -425,7 +432,7 @@ function relationListConfigFilters(
 	const unknown = Object.keys(ddo.config).filter((key) => !RELATION_LIST_CONFIG_KEYS.has(key));
 	if (unknown.length > 0) {
 		diagnostics.errors.push(
-			`${where} declares a relation_list 'config' with unsupported key(s) ${unknown.map((key) => `'${key}'`).join(', ')} — supported: section_filter, component_filter (the PHP resolve_configuration dd1010 lookup + filter_locators query is not ported)`,
+			`${where} declares a relation_list 'config' with unsupported key(s) ${unknown.map((key) => `'${key}'`).join(', ')} — supported: section_filter, component_filter. Write a filter stored in the publication services as the ddo key 'service_filter' {component_tipo, title, id}, and the entries of 'result.ddo_map' as ddos of the map whose parent is '${ddo.tipo}'`,
 		);
 		return null;
 	}
@@ -446,6 +453,40 @@ function relationListConfigFilters(
 		filters[slot] = list;
 	}
 	return filters;
+}
+
+/** What narrows a hop's locators, in the order the resolver applies it. */
+type HopNarrowing = Pick<
+	Extract<ResolveStep, { kind: 'relation-hop' }>,
+	'sectionFilter' | 'componentFilter' | 'serviceFilter' | 'dataSlice'
+>;
+
+/**
+ * The ddo's narrowing keys (a ddo-level filter wins over its `config` spelling), or null when one
+ * is REFUSED (recorded). Judged for every ddo: a key on a model that cannot honour it is an error.
+ */
+async function hopNarrowingOf(
+	ddo: DdoEntry,
+	model: string,
+	node: ChainNode,
+	resolveModel: ModelResolver,
+	diagnostics: CompileDiagnostics,
+): Promise<HopNarrowing | null> {
+	const { nodeTipo, label } = node;
+	const fromConfig = relationListConfigFilters(ddo, model, nodeTipo, label, diagnostics);
+	if (fromConfig === null) return null;
+	const narrowing: HopNarrowing = { ...fromConfig };
+	if (ddo.sectionFilter !== undefined) narrowing.sectionFilter = ddo.sectionFilter;
+	if (ddo.componentFilter !== undefined) narrowing.componentFilter = ddo.componentFilter;
+	if (ddo.dataSlice !== undefined) narrowing.dataSlice = ddo.dataSlice;
+	if (ddo.serviceFilter === undefined) return narrowing;
+	const inRdf = node.rdf === true;
+	const compiled = await compileServiceFilter(ddo.serviceFilter, model, inRdf, resolveModel);
+	if ('ref' in compiled) return { ...narrowing, serviceFilter: compiled.ref };
+	diagnostics.errors.push(
+		`field '${nodeTipo}' (${label}): ddo '${ddo.tipo}' 'service_filter' ${compiled.problem}`,
+	);
+	return null;
 }
 
 /** Accumulates errors/warnings/degradations during one element compile. */
@@ -619,12 +660,11 @@ async function dataframeHostScope(
  */
 async function compileSourceChain(
 	ddoMap: DdoEntry[],
-	sectionTipo: string,
-	fieldTipo: string,
-	fieldLabel: string,
+	node: ChainNode,
 	resolveModel: ModelResolver,
 	diagnostics: CompileDiagnostics,
 ): Promise<ResolveStep[]> {
+	const { sectionTipo, nodeTipo: fieldTipo, label: fieldLabel } = node;
 	const chain: ResolveStep[] = [];
 	for (const ddo of ddoMap) {
 		if (ddo.tipo === '') {
@@ -660,10 +700,10 @@ async function compileSourceChain(
 			diagnostics.errors.push(`field '${fieldTipo}' (${fieldLabel}): ${secretRefusal}`);
 			continue;
 		}
-		// A ddo `config` is a relation_list's filters (owner C14): judged here,
-		// where the model is known, and refused loudly anywhere else.
-		const configFilters = relationListConfigFilters(ddo, model, fieldTipo, fieldLabel, diagnostics);
-		if (configFilters === null) continue;
+		// A ddo `config` is a relation_list's filters (owner C14): judged here, with the other
+		// narrowing keys, where the model is known, and refused loudly anywhere else.
+		const narrowing = await hopNarrowingOf(ddo, model, node, resolveModel, diagnostics);
+		if (narrowing === null) continue;
 		const isRelationFamily = storesRelationLocators(model) || model === 'relation_list';
 		const emptyValue = ddoEmptyValue(
 			ddo,
@@ -715,11 +755,7 @@ async function compileSourceChain(
 			}
 			if (emptyValue !== undefined) hop.emptyValue = emptyValue;
 			if (ddo.id !== undefined) hop.ddoId = ddo.id;
-			const sectionFilter = ddo.sectionFilter ?? configFilters.sectionFilter;
-			const componentFilter = ddo.componentFilter ?? configFilters.componentFilter;
-			if (sectionFilter !== undefined) hop.sectionFilter = sectionFilter;
-			if (componentFilter !== undefined) hop.componentFilter = componentFilter;
-			if (ddo.dataSlice !== undefined) hop.dataSlice = ddo.dataSlice;
+			Object.assign(hop, narrowing);
 			if (ddo.dedupeSections === true) hop.dedupeSections = true;
 			if (ddo.labelExpansion === true) hop.labelExpansion = true;
 			if (ddo.level !== undefined) hop.level = ddo.level as HopLevel;
@@ -1017,6 +1053,15 @@ function reportUntranslatedOption(
 	);
 }
 
+/** The node a ddo_map belongs to: a column, or an rdf property (`rdf`). */
+interface ChainNode {
+	nodeTipo: string;
+	properties: Record<string, unknown> | null;
+	sectionTipo: string;
+	label: string;
+	rdf?: true;
+}
+
 /**
  * THE CHAIN DOOR: a data-reading node's ddo_map, compiled, with every ddo the walk never reaches
  * reported. Both readers of a map come through here — a column (compileFieldPlan) and an RDF
@@ -1024,27 +1069,73 @@ function reportUntranslatedOption(
  */
 async function compileNodeChain(
 	tree: VirtualDiffusionTree,
-	node: {
-		nodeTipo: string;
-		properties: Record<string, unknown> | null;
-		sectionTipo: string;
-		label: string;
-	},
+	node: ChainNode,
 	resolveModel: ModelResolver,
 	diagnostics: CompileDiagnostics,
 ): Promise<{ ddoMap: DdoEntry[]; sourceChain: ResolveStep[] }> {
 	const { nodeTipo, properties, sectionTipo, label } = node;
 	const ddoMap = buildDdoMap(properties, await tree.index.relationTipos(nodeTipo), sectionTipo);
-	const sourceChain = await compileSourceChain(
-		ddoMap,
-		sectionTipo,
-		nodeTipo,
-		label,
-		resolveModel,
-		diagnostics,
-	);
+	const sourceChain = await compileSourceChain(ddoMap, node, resolveModel, diagnostics);
 	reportUnreachableDdos(ddoMap, sectionTipo, nodeTipo, label, diagnostics);
 	return { ddoMap, sourceChain };
+}
+
+/** The column says what it publishes with no ddo: a `parser_global` step, `default_value`, `empty_value`. */
+function publishesWithoutDdos(properties: Record<string, unknown> | null): boolean {
+	const { default_value, empty_value } = (properties?.process ?? {}) as Record<string, unknown>;
+	if (default_value !== undefined || empty_value !== undefined) return true;
+	const steps = parserStepsOf(properties) ?? [];
+	return steps.some((step) => String(step?.fn).startsWith('parser_global::'));
+}
+
+/**
+ * A column whose `ddo_map` is explicitly EMPTY reads nothing: published NULL for every record, in
+ * silence (the v6 → v7 migration left such maps where it could not translate a directive). An
+ * ABSENT map is read from the node's relations and is not one of these.
+ */
+function reportEmptyDdoMap(node: ChainNode, diagnostics: CompileDiagnostics): void {
+	const { nodeTipo, properties, label } = node;
+	const { ddo_map } = (properties?.process ?? {}) as Record<string, unknown>;
+	if (!Array.isArray(ddo_map) || ddo_map.length > 0) return;
+	if (properties?.exclude_column || publishesWithoutDdos(properties)) return;
+	diagnostics.degradations.push({
+		fieldId: nodeTipo,
+		columnName: label,
+		reason: 'empty_ddo_map',
+		ddoTipo: '',
+		disabledDdoTipos: [],
+		message:
+			`field '${nodeTipo}' (${label}): its ddo_map is empty, so the column publishes EMPTY for ` +
+			'every record. Add the ddos it reads, or a parser that needs none, or remove the ddo_map ' +
+			'to read the component the node is related to, in the ontology.',
+	});
+}
+
+/** What a column's value comes from: its ddo_map and parsers, or an RDF element's document. */
+async function compileFieldSource(
+	tree: VirtualDiffusionTree,
+	node: ChainNode,
+	classify: ParserClassifier,
+	resolveModel: ModelResolver,
+	diagnostics: CompileDiagnostics,
+): Promise<{
+	ddoMap: DdoEntry[];
+	source: Pick<FieldPlan, 'sourceChain' | 'transform' | 'rdfElementTipo'>;
+}> {
+	const { nodeTipo, properties, label } = node;
+	const rdf = rdfColumnOf(properties, parserStepsOf(properties));
+	if (rdf === null) {
+		const { ddoMap, sourceChain } = await compileNodeChain(tree, node, resolveModel, diagnostics);
+		const transform = compileTransform(properties, classify, nodeTipo, label, diagnostics);
+		reportEmptyDdoMap(node, diagnostics);
+		return { ddoMap, source: { sourceChain, transform } };
+	}
+	const source = { sourceChain: [], transform: [] };
+	if ('elementTipo' in rdf) {
+		return { ddoMap: [], source: { ...source, rdfElementTipo: rdf.elementTipo } };
+	}
+	diagnostics.errors.push(`field '${nodeTipo}' (${label}): ${rdf.problem}`);
+	return { ddoMap: [], source };
 }
 
 /**
@@ -1098,13 +1189,14 @@ async function compileFieldPlan(
 		columnName = identifier.name;
 	}
 
-	const { ddoMap, sourceChain } = await compileNodeChain(
+	const { ddoMap, source } = await compileFieldSource(
 		tree,
 		{ nodeTipo: fieldTipo, properties, sectionTipo, label },
+		classify,
 		resolveModel,
 		diagnostics,
 	);
-	const transform = compileTransform(properties, classify, fieldTipo, label, diagnostics);
+	const { sourceChain } = source;
 
 	// Emit policies (build_datum_context :1354-1364 + process_datum :1170).
 	const policy: FieldPolicy = {};
@@ -1187,8 +1279,7 @@ async function compileFieldPlan(
 	const fieldPlan: FieldPlan = {
 		id: fieldTipo,
 		columnName,
-		sourceChain,
-		transform,
+		...source,
 		column,
 		policy,
 	};
@@ -1392,6 +1483,19 @@ function buildLangPolicy(): { langs: string[]; mainLang: string | null } {
 	return { langs, mainLang: langs[0] ?? null };
 }
 
+/** What a plan holds of RDF: its own element contract, and the RDF elements its columns publish. */
+async function rdfPartsOf(
+	rdf: RdfElementPlan | null | undefined,
+	sections: readonly SectionPlan[],
+	tree: VirtualDiffusionTree,
+	options: CompileOptions,
+	diagnostics: CompileDiagnostics,
+): Promise<Pick<PublicationPlan, 'rdf' | 'embeddedRdf'>> {
+	const validate = (tipo: string) => validateElementPlan(tipo, { ...options, tree });
+	const embedded = await compileEmbeddedRdf({ tree, validate, diagnostics }, sections);
+	return rdf === null || rdf === undefined ? embedded : { rdf, ...embedded };
+}
+
 /**
  * Compile the PublicationPlan of one diffusion element. Throws
  * PlanCompileError carrying EVERY violation (unknown format, unresolvable
@@ -1492,7 +1596,6 @@ export async function compileElementPlan(
 	// section, the data-reading properties compiled by the SAME chain compiler.
 	const rdfElement =
 		format === 'rdf' ? compileRdfElement(elementNode.properties, diagnostics.errors) : null;
-	const rdf = rdfElement?.element ?? null;
 	const rdfContext: RdfCompileContext | null =
 		format === 'rdf'
 			? {
@@ -1501,7 +1604,7 @@ export async function compileElementPlan(
 					resolveModel,
 					// The door a column's chain comes through, its unreachable ddos reported too (RDA-1349).
 					compileChain: async (nodeTipo, properties, sectionTipo, label) => {
-						const node = { nodeTipo, properties, sectionTipo, label };
+						const node: ChainNode = { nodeTipo, properties, sectionTipo, label, rdf: true };
 						const chain = await compileNodeChain(tree, node, resolveModel, diagnostics);
 						return chain.sourceChain;
 					},
@@ -1531,6 +1634,7 @@ export async function compileElementPlan(
 		if (sectionPlan !== null) sections.push(sectionPlan);
 	}
 	if (rdfContext !== null) diagnostics.errors.push(...rdfLinkErrors(sections));
+	const rdfParts = await rdfPartsOf(rdfElement?.element, sections, tree, options, diagnostics);
 
 	// A MariaDB table wider than the server's row ceiling cannot be created;
 	// left to the run, errno 1118 surfaced as an untyped `diffusion.run_failed`
@@ -1583,7 +1687,7 @@ export async function compileElementPlan(
 		sections,
 		recursion: { maxLevels },
 		langPolicy: buildLangPolicy(),
-		...(rdf !== null ? { rdf } : {}),
+		...rdfParts,
 		...(publicationSchema !== null ? { publicationSchema } : {}),
 		...(usesFn(sections, MAP_TARGET_SECTION_TIPO_FN)
 			? { targetSectionTables: getTargetSectionTableNames(tree, elementTipo) }

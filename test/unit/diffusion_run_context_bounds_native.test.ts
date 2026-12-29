@@ -88,6 +88,10 @@ const POSTURE: Record<string, Posture> = {
 	},
 	geoPairCache: { kind: 'ontology_keyed', reason: 'text_area tipo keyed' },
 	infoItemsCache: { kind: 'lru', reason: 'per record x info component' },
+	embeddedRdf: {
+		kind: 'ontology_keyed',
+		reason: 'one run view per RDF element the plan embeds',
+	},
 	rdfBaseMemo: {
 		kind: 'ontology_keyed',
 		reason: 'service type / base component+title keyed (rdf_graph.ts)',

@@ -122,7 +122,11 @@ principle:
    object with `parser`) compiles to a `retired_parser_spelling` degradation
    naming the field and the replacement (`process`). The third degradation
    reason is `unreachable_ddo`: a ddo whose `parent` chain never reaches the
-   record (it always resolves to nothing). dd60
+   record (it always resolves to nothing). The fourth is
+   `rdf_element_not_in_domain`: an `rdf_document` column naming an RDF element
+   the domain does not hold. The fifth is `empty_ddo_map`: a published column
+   with an explicit `ddo_map: []` and no other source
+   (WC-2026-12-28-empty-ddo-map-reported). dd60
    (`diffusion_section_stats`, a v6 renderer with no v7 format) is the one
    shipped element that stays untyped and fails loudly. Gates:
    `diffusion_seed_compiles_native` (every shipped element of every domain
@@ -398,7 +402,10 @@ returns `[]` for them, which produced zero atoms, an early return in
 `fieldValuesToColumn`, and a NULL column with no error and no warning:
 
 - **`relation_list`** — inverse references of the host record, narrowed by the
-  ddo's section/component filters (`findInverseReferences`).
+  ddo's section/component filters (`findInverseReferences`). In an RDF element the ddo may also
+  carry `service_filter`: of those records, the ones matching a search filter stored in the
+  publication-services record (`resolve/service_filter.ts`,
+  WC-2026-12-28-rdf-relation-list-service-filter).
 - **`component_relation_index`** — the inverse index ("who points at me?"), read
   from `matrix_relation_index`. The inverse question is ontology-derived:
   `resolveIndexConfig` (`src/core/relations/models/relation_index.ts`) yields the
@@ -844,8 +851,11 @@ compile time:
    (IR keeps typed chains); `parser_locator::parents/filter_*/truncate_*/slice`
    → chain-transform options on `ResolveStep`; `parser_global::merge_columns`
    → synthetic merged fields;
-   `publication_unix_timestamp` → a `{kind:'system'}` source step; the context
-   flags → `FieldPolicy`.
+   `publication_unix_timestamp` → a `{kind:'system'}` source step;
+   `rdf_document` → `FieldPlan.rdfElementTipo` + `PublicationPlan.embeddedRdf`
+   (the record's document of an RDF element of the domain, by the one builder
+   and serialiser: `plan/embedded_rdf.ts`, `resolve/rdf_column.ts`,
+   WC-2026-12-28-rdf-document-column); the context flags → `FieldPolicy`.
 2. **Runtime parsers** (~12 survivors, pure
    `(ValueIR[], options, ctx) => ValueIR[]`, **no I/O** — terms are prefetched
    by the resolver): text format/map/join, the date forms, helper

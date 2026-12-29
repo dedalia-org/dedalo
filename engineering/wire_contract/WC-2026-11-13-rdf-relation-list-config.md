@@ -57,7 +57,7 @@ to publish only the referrers that reach the record through the mapped component
 filter a type's `nmo:hasObverse`-style back-references would list every section pointing at it.
 The owner ruled the port; the grammar ported is the relation_list's own filter pair.
 
-## Open — owner question
+## Open — owner question (CLOSED 2026-12-28: `WC-2026-12-28-rdf-relation-list-service-filter`)
 
 The planner's reading (`T1_C_impl_plan.md` B3 C14) is that numisdata1311 / 1314 carry
 `config.section_filter` / `config.component_filter`. The vendored ontology

@@ -21,7 +21,7 @@ on:
   pull_request:
   push:
     # The active branches: exactly ci.yml's (rule 21 of ci_workflow_tripwire).
-    branches: [master, v7]
+    branches: [master, v7, nightly]
   schedule:
     # Fresh queries land upstream continuously — a weekly run re-analyses unchanged code
     # against them. Mondays 03:00 UTC (an hour after the secret scan, same reasoning).

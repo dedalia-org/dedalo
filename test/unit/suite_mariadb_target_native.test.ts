@@ -113,6 +113,7 @@ import {
 	type ParityRun,
 	REPO_ROOT,
 } from '../../scripts/lib/parity_census.ts';
+import { TEST_TIMEOUT_FLAG } from '../../scripts/lib/test_flags.ts';
 import { parseEnvFile, privateDir, readEnv } from '../../src/config/env.ts';
 import type { FieldPlan, PublicationPlan, SectionPlan } from '../../src/diffusion/plan/types.ts';
 import {
@@ -1826,6 +1827,8 @@ process.exit(0);`;
 			hookFails?: readonly string[];
 			/** Files whose run leaves every case green and one RUNNER fault (RCZ-257). */
 			runnerFaults?: readonly string[];
+			exempt?: string[];
+			floors?: (run: ParityRun, members: readonly string[]) => string[];
 		};
 		/** What the last stage logged. */
 		const said: string[] = [];
@@ -1899,7 +1902,13 @@ process.exit(0);`;
 				out: (line: string) => said.push(line),
 				err: (line: string) => said.push(line),
 			};
-			return runMariadbTier({ runner, helper: fakeHelper, log });
+			return runMariadbTier({
+				runner,
+				helper: fakeHelper,
+				log,
+				exempt: plant.exempt,
+				floors: plant.floors,
+			});
 		};
 		try {
 			// The planted harness is honest: every declared writer writes → GREEN.
@@ -1961,6 +1970,26 @@ process.exit(0);`;
 			const lateControl = await stage({ runnerFaults: ['tier_acquire_only'] });
 			expect(lateControl.code).toBe(1);
 			expect(lateControl.faults.join('\n')).toContain('did not run cleanly');
+			// …an install-bound file, run for its floor only, is judged on it too, and the stage
+			// carries the unit baseline's verdict on the files the unit check does not run.
+			const bound = [...INSTALL_BOUND_EXEMPT.keys()][0] as string;
+			expect(await stage({ exempt: [bound] })).toEqual({ code: 0, faults: [] });
+			expect(await stage({ exempt: [bound], runnerFaults: [bound] })).toEqual({
+				code: 1,
+				faults: [`${bound}: ${LATE}`],
+			});
+			const judged: string[][] = [];
+			const floored = await stage({
+				exempt: [bound],
+				floors: (_run, members) => {
+					judged.push([...members]);
+					return ['a floor fell'];
+				},
+			});
+			expect(floored).toEqual({ code: 1, faults: ['a floor fell'] });
+			expect(judged).toEqual([
+				[...set.files.filter((file) => !file.startsWith('test/parity/')), bound],
+			]);
 			// …and a population file's is its own tier's red, never this contact leg's.
 			const lateIdle = set.noContact.find((file) => !NO_CONTACT_IDLE.has(file)) as string;
 			const reported = `no-contact population (the unit / parity tier judges it): ${LATE}`;
@@ -2459,6 +2488,59 @@ process.exit(0);`;
 			expect(contacts).toBe(1);
 		} finally {
 			listener.stop(true);
+			rmSync(dir, { recursive: true, force: true });
+		}
+	}, 180_000);
+
+	test('the unit run, measured per bin: a bin that opened nothing is clean, one that opened a pool is red and the file named', async () => {
+		const { closeContactWindow, openContactWindow } = await import(
+			'../../scripts/lib/unit_contact.ts'
+		);
+		const lane = testDatabaseName();
+		const dir = join(suiteMariadbPaths().root, 'contact_window');
+		mkdirSync(dir, { recursive: true });
+		const env = childEnv();
+		const plant = (name: string, body: string) => {
+			const file = join(dir, `${name}.test.ts`);
+			writeFileSync(file, `import { expect, test } from 'bun:test';\n${body}`);
+			return file;
+		};
+		// A bin as scripts/test_shard.ts drives it: window, child with a report, close.
+		const bin = async (file: string) => {
+			const window = await openContactWindow(lane);
+			const report = `${file}.xml`;
+			Bun.spawnSync(
+				[
+					'bun',
+					'test',
+					TEST_TIMEOUT_FLAG,
+					file,
+					'--reporter=junit',
+					`--reporter-outfile=${report}`,
+				],
+				{ cwd: REPO_ROOT, env, stdout: 'ignore', stderr: 'ignore' },
+			);
+			const set = {
+				files: [],
+				mustAcquire: [],
+				noContact: [file],
+				chains: new Map([[file, [file, MARIADB_POOL_MODULE]]]),
+			};
+			return closeContactWindow(window, { files: [file], report, env }, set);
+		};
+		try {
+			const quiet = plant('quiet', "test('x', () => { expect(1).toBe(1); });\n");
+			expect(await bin(quiet)).toEqual([]);
+			const loud = plant(
+				'loud',
+				`import { getTargetPool } from '${join(REPO_ROOT, MARIADB_POOL_MODULE)}';\n` +
+					"test('x', async () => {\n\tawait getTargetPool('zzd_never_granted')\n\t\t.unsafe('SELECT 1')\n\t\t.catch(() => null);\n\texpect(1).toBe(1);\n});\n",
+			);
+			const faults = await bin(loud);
+			expect(faults.length).toBeGreaterThan(0);
+			expect(faults[0]).toContain(`MariaDB contact, lane ${lane}: `);
+			expect(faults.join('\n')).toContain('loud.test.ts');
+		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}
 	}, 180_000);

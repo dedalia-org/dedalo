@@ -23,6 +23,10 @@ Merged since the last release; these ship with the next one.
 
     Searching for a title such as `Cota =*A*B* final` did not find the record that has it: the stars around the word were read as a wildcard, and one star of the text was dropped. Now the word is searched as it is written, except for the stars at its end.
 
+- **A database query stopped for taking too long always says so**
+
+    When the server's clock was corrected while a query was reaching its time limit, the query was stopped but the user could read "An unexpected error occurred" instead of the message about the time limit. Dédalo now takes the reason from PostgreSQL itself. The limit (`DB_STATEMENT_TIMEOUT_MS`) does not change.
+
 ### For administrators
 
 #### Changed
@@ -53,9 +57,52 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-28-maintenance-tool-stores-widget`.
 
-??? note "Wire contract — 1 entry"
+### For developers
 
+#### Changed
+
+- **The publication report names the columns that have nothing to read**
+
+    A column whose `ddo_map` is empty (`[]`) was published empty for every record and nothing said it. The validation of the element and the publication report now name the column and what to change in the ontology. The element is published as before.
+
+    Wire contract: `WC-2026-12-28-empty-ddo-map-reported`.
+
+#### Added
+
+- **A table column can hold the RDF of the record again**
+
+    In v6 a column could publish the RDF document of its record (for example, `nomisma_rdf` in the coins and types tables). v7 had no way to say it, and those columns were published empty. The new parser `parser_global::rdf_document` names an RDF element of the same diffusion domain, and the column holds the document that element writes to its own file. The definition of the column must be changed in the ontology before it has a value. See [Publish the RDF of the record in a column](./diffusion/parsers.md#publish-the-rdf-of-the-record-in-a-column).
+
+    Wire contract: `WC-2026-12-28-rdf-document-column`.
+
+- **An RDF property can use only the linking records that match a filter kept in the publication services**
+
+    An RDF definition that chose the linking records with a filter of the publication services (for example, a coin is linked to its type only when the type belongs to an allowed catalogue) stopped the whole RDF element. It is now written as `service_filter` on the step, and the element publishes. The definition used by v6 is still refused, and the message names the keys to use instead. See [Choosing the linking records of a property](./diffusion/diffusion_data_flow.md#choosing-the-linking-records-of-a-property).
+
+    Wire contract: `WC-2026-12-28-rdf-relation-list-service-filter`.
+
+#### Fixed
+
+- **RDF texts include every value of a component, not only the first**
+
+    When a component held several values (for example, a mint with two names), a text built with `text_format` used only the first one. All of them are now published, separated by ` | `, as in v6: `MIB, Turiazu | Turiasu, 109/01a`. A property with no `text_format` separated them by a comma; it now uses the same ` | `. Publish the records again to correct the documents already published.
+
+    Wire contract: `WC-2026-12-28-rdf-literal-joins-component-values`.
+
+- **RDF documents name the dataset by its own address**
+
+    A property of type `entity_publication_uri` (for example, `void:inDataset`) added the number of the record to the address of the dataset, so the address did not exist: `http://nomisma.org/id/mib98223` instead of `http://nomisma.org/id/mib`. It is now the base address alone, as in v6. Publish the records again to correct the documents already published.
+
+    Wire contract: `WC-2026-12-28-rdf-typed-resource-base-iri`.
+
+??? note "Wire contract — 6 entries"
+
+    - `WC-2026-12-28-empty-ddo-map-reported`
     - `WC-2026-12-28-maintenance-tool-stores-widget`
+    - `WC-2026-12-28-rdf-document-column`
+    - `WC-2026-12-28-rdf-literal-joins-component-values`
+    - `WC-2026-12-28-rdf-relation-list-service-filter`
+    - `WC-2026-12-28-rdf-typed-resource-base-iri`
 
 ## 7.0.0-rc.1 — 2026-12-27
 

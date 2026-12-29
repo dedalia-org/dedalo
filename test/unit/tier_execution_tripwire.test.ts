@@ -26,6 +26,9 @@
  *      `[test] timeout` in bunfig — a tier without it runs on an unchosen 5 s cap
  *      and turns load into flakes (measured: two DB gates that pass in isolation).
  *
+ * db_tier.sh is the exception to 1 and 4: its array is run by the stages its plan names
+ * (scripts/lib/db_tier_plan.ts), and its own describe below holds that.
+ *
  * Census: TOTAL over the tier scripts, derived by scanning `scripts/ci/` for files
  * that declare a `*_TRIPWIRES` array — a new tier cannot be added without landing
  * here.
@@ -34,6 +37,9 @@
 import { describe, expect, test } from 'bun:test';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { dbTierPlan, planFaults } from '../../scripts/lib/db_tier_plan.ts';
+import { tierArgv } from '../../scripts/lib/tier_run.ts';
+import { loadBaseline } from '../../scripts/unit_baseline.ts';
 
 const ROOT = resolve(import.meta.dir, '../..');
 const CI_DIR = join(ROOT, 'scripts/ci');
@@ -187,7 +193,77 @@ describe('tier execution — a declared array is an EXECUTED array', () => {
 		expect(TIERS.map((t) => t.file)).toContain('scripts/ci/db_tier.sh');
 	});
 
+	// db_tier.sh has no stage of its own for its array since 2026-12-28: the unit tier and the
+	// MariaDB tier ran the same files again, and each file runs once now. The array is handed
+	// to the plan check, which reds an entry no stage runs; that the entry RAN is judged by
+	// its floor in the unit baseline. Both halves are held here.
+	describe('scripts/ci/db_tier.sh — its array runs inside the planned stages', () => {
+		const tier = TIERS.find((t) => t.file === 'scripts/ci/db_tier.sh') as Tier;
+		const entries = arrayEntries(tier.source, tier.arrayName);
+		const check = 'bun run scripts/ci/db_tier_plan_check.ts';
+		const planLines = tier.source.split('\n').filter((line) => line.startsWith(check));
+
+		test('the array is non-empty, all test paths, no entry twice', () => {
+			expect(entries.length).toBeGreaterThan(90);
+			expect(new Set(entries).size).toBe(entries.length);
+			for (const entry of entries) expect(entry.startsWith('test/'), entry).toBe(true);
+		});
+
+		test('the plan check receives exactly the array, unconditionally (line executed, bun stubbed)', () => {
+			expect(planLines).toHaveLength(1);
+			const script = [
+				'set -euo pipefail',
+				...arrayBlocks(tier.source),
+				'unit_part=3/4 plan_rc=0',
+				'bun() { printf \'%s\\n\' "$@"; }',
+				...planLines,
+			].join('\n');
+			const run = Bun.spawnSync(['bash', '-c', script], { cwd: ROOT, stdout: 'pipe' });
+			expect(run.exitCode).toBe(0);
+			expect(run.stdout.toString().trim().split('\n')).toEqual([
+				'run',
+				'scripts/ci/db_tier_plan_check.ts',
+				'4',
+				...entries,
+			]);
+		});
+
+		test('every entry has a home in the real plan, and an entry without one is named', () => {
+			const plan = dbTierPlan(4);
+			const homes = [...plan.parts.flat(), ...plan.mariadb];
+			for (const entry of entries)
+				expect(
+					homes.filter((file) => file === entry),
+					entry,
+				).toHaveLength(1);
+			const planted = [...entries, 'test/unit/zz_no_such_tripwire.test.ts'];
+			expect(planFaults(plan, homes, planted, null)).toEqual([
+				'test/unit/zz_no_such_tripwire.test.ts: a DB tripwire that no stage runs',
+			]);
+		}, 120_000);
+
+		test('every entry has a floor of at least one executed case: a silent one is red where it runs', () => {
+			const { per_file } = loadBaseline();
+			for (const entry of entries) {
+				const floor = per_file[entry];
+				// A new tripwire has no row until the recording this very run may be making.
+				if (floor === undefined && process.env.DEDALO_TIER_CENSUS_RUNNING === '1') continue;
+				expect((floor?.tests ?? 0) - (floor?.skipped ?? 0), entry).toBeGreaterThan(0);
+				expect(floor?.assertions ?? 0, entry).toBeGreaterThan(0);
+			}
+		});
+
+		test('both planned stages pass the explicit timeout to every bun test they spawn', () => {
+			expect(tierArgv([entries[0] as string], '/x.xml')).toContain(REQUIRED_TIMEOUT_FLAG);
+			expect(
+				readFileSync(join(ROOT, 'scripts/test_shard.ts'), 'utf8').match(/TEST_TIMEOUT_FLAG/g)
+					?.length ?? 0,
+			).toBeGreaterThan(1);
+		});
+	});
+
 	for (const tier of TIERS) {
+		if (tier.file === 'scripts/ci/db_tier.sh') continue; // above
 		describe(tier.file, () => {
 			test('runs its own array through bun test', () => {
 				// `"${NAME[@]}"` and not a path list: an invocation that re-spells the

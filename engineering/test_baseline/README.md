@@ -90,6 +90,11 @@ timings.json means a bare bun call lost the provenance, and the tripwire is red
 on it. Regenerate with `bun run test:timings` (which pins cwd to the repo root:
 the file keys and the `--timings` path are cwd-relative).
 
+The committed file was read from the unit tier's log of the GitHub db job its `meta` names,
+not from `test:timings`: it carries the times of the machine whose jobs it balances
+(`scripts/lib/db_tier_plan.ts`, `scripts/test_shard.ts`). A file with no entry counts as the
+median; a stale time unbalances the parts and never changes a verdict.
+
 ## Running
 
 ```

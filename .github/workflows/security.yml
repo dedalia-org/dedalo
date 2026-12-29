@@ -25,7 +25,7 @@ on:
   pull_request:
   push:
     # The active branches: exactly ci.yml's (rule 21 of ci_workflow_tripwire).
-    branches: [master, v7]
+    branches: [master, v7, nightly]
   schedule:
     # Mondays 02:00 UTC. GitHub pauses schedules after ~60 days of repo inactivity.
     - cron: "0 2 * * 1"

@@ -30,12 +30,9 @@ import {
 	stripLeadingSqlComments,
 	stripSqlLiterals,
 } from './sql_lexer.ts';
-import { sqlStateOf } from './sql_state.ts';
+import { sqlStateOf, statementCeilingFired } from './sql_state.ts';
 
 export { sqlStateOf } from './sql_state.ts';
-
-/** SQLSTATE query_canceled — a statement_timeout, a pg_cancel_backend, … */
-const QUERY_CANCELED = '57014';
 
 /** SQLSTATE lock_not_available — a `lock_timeout` fired. */
 const LOCK_NOT_AVAILABLE = '55P03';
@@ -181,9 +178,9 @@ export function unstorableTextFailure(
 /**
  * A 57014 that IS the lane's statement ceiling → the typed 503. Mapped only
  * when all four hold: the SQLSTATE is 57014, the ceiling is KNOWN (not null)
- * and positive, and the statement ran at least that long. Everything else — an
- * operator's pg_cancel_backend, the OPS-6 abort cancel, a cancel that landed
- * before the ceiling — is returned raw.
+ * and positive, and the server's statement timeout is what fired
+ * (sql_state.ts statementCeilingFired). Everything else — an operator's
+ * pg_cancel_backend, the OPS-6 abort cancel — is returned raw.
  */
 export function typedFailure(
 	error: unknown,
@@ -193,8 +190,7 @@ export function typedFailure(
 ): unknown {
 	const unstorable = unstorableTextFailure(error, lane);
 	if (unstorable !== null) return unstorable;
-	if (ceilingMs === null || ceilingMs <= 0) return error;
-	if (sqlStateOf(error) !== QUERY_CANCELED || elapsedMs < ceilingMs) return error;
+	if (ceilingMs === null || !statementCeilingFired(error, ceilingMs, elapsedMs)) return error;
 	return new DedaloError('db.statement_timeout', {
 		message: `postgres: a ${lane} statement ran past its ${ceilingMs}ms statement ceiling`,
 		cause: error,

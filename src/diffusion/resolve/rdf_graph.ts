@@ -16,7 +16,8 @@
  *   real v5/v6 documents (~10 xml:lang literals per predicate) contradict. The
  *   langs are the plan's main lang plus every other plan lang the values
  *   carry, in plan order; an end ddo missing in a lang takes its main-lang
- *   value, else '' (:785-818). Then text_format (`${id}` → value, first value
+ *   value, else '' (:785-818). Several values of one component in one record are
+ *   one text, joined by ' | ' (v6). Then text_format (`${id}` → value, first value
  *   per id), php_formula {type:'empty'} (PHP empty() on the condition), or a
  *   ', ' join; strip_tags; an empty result publishes nothing.
  * - get_data_uri → the first stored IRI containing the base IRI
@@ -26,7 +27,8 @@
  *   (integer/double) mapped through `format`;
  * - get_section_id → plain literal; get_resource_link → `<base><value>`;
  * - get_portal → a sub-resource linked only when one of its children
- *   produced a triple; entity_publication_uri → a standalone typed resource;
+ *   produced a triple; entity_publication_uri → a standalone typed resource,
+ *   the base IRI alone unless var_uri names a component;
  * - `rdf` link → the first DEDALO_DIFFUSION_RESOLVE_LEVELS publishable
  *   locators (non-locators, other sections, missing and unpublishable records
  *   are skipped and EXTEND the cap — :612-650) built with their class; a
@@ -174,7 +176,7 @@ const SERVICE_TYPES_SECTION = 'dd1020';
  * = no base IRI in the publication services (dd1010) — a definition error,
  * so a linked record failing on it is a FAILURE (held back), never a cut.
  */
-class RdfSubjectError extends DedaloError {
+export class RdfSubjectError extends DedaloError {
 	readonly reportSentence: string;
 	readonly source: 'record' | 'definition';
 	constructor(
@@ -223,7 +225,7 @@ export function rdfReportSentence(error: unknown, where: string): string {
 }
 
 /** The dd1010 record of (entity, service type), memoized per run. */
-async function servicesRecord(env: RdfGraphEnv): Promise<MatrixRecord | null> {
+export async function servicesRecord(env: RdfGraphEnv): Promise<MatrixRecord | null> {
 	const serviceType = env.plan.rdf?.serviceType ?? '';
 	const memoKey = `\u0000entity|${serviceType}`;
 	if (env.baseMemo.has(memoKey)) {
@@ -301,17 +303,22 @@ async function requireBase(env: RdfGraphEnv, base: RdfBaseRef, where: string): P
 	return iri;
 }
 
-/** PHP resolve_var_uri: the record part of a subject IRI. */
+/**
+ * A resource's IRI: base + record part + fragment (PHP resolve_var_uri). `partWithoutVarUri` is the
+ * record part when no component gives it: the section_id for a class or a portal, nothing for a
+ * typed resource, which names something every record shares (a dataset).
+ */
 async function subjectIri(
 	env: RdfGraphEnv,
 	spec: RdfUriSpec,
 	record: MatrixRecord,
 	where: string,
+	partWithoutVarUri = String(record.section_id),
 ): Promise<string> {
 	const base = await requireBase(env, spec, where);
 	let part = '';
 	if (spec.varUri === undefined) {
-		part = String(record.section_id);
+		part = partWithoutVarUri;
 	} else {
 		for (const { componentTipo, model } of spec.varUri) {
 			const atoms = await publicPublicationValue(
@@ -357,22 +364,38 @@ function plainTextOf(value: unknown, meta: MetaValueIR['meta']): string {
 	return meta?.markupSafe === true ? decodeMarkupKeptEntities(text) : text;
 }
 
+/** Between the values of one component in one record (v6 component_input_text get_valor). */
+const VALUES_SEPARATOR = ' | ';
+
+/** One component of one record, reached by one path, in one language: what v6 read as ONE value. */
+function valueSourceOf({ lang, meta }: MetaValueIR): string {
+	return JSON.stringify([meta?.tipo, meta?.sourceId, lang, meta?.leafRecord, meta?.readPath]);
+}
+
+/** `more` after `value`, each trimmed, an empty one left out. */
+function joinValues(value: string, more: string): string {
+	return [value.trim(), more.trim()].filter((part) => part !== '').join(VALUES_SEPARATOR);
+}
+
+function textEntryOf({ meta }: MetaValueIR, lang: string | null, value: string): TextEntry {
+	const id = meta?.sourceId ?? null;
+	return { tipo: meta?.tipo ?? null, id: id === null ? null : String(id), lang, value };
+}
+
+/**
+ * The texts of a literal property. Several values of ONE component in one record are one text,
+ * joined by ' | '; those of different records, components or languages stay apart — so a template
+ * takes the whole component of the FIRST record.
+ */
 function textEntriesOf(atoms: MetaValueIR[], where: string): TextEntry[] {
 	const entries: TextEntry[] = [];
+	const bySource = new Map<string, TextEntry>();
 	for (const atom of atoms) {
 		if (atom.kind === 'chain') {
 			// A relation hop ending the chain (a relation_list ddo — PHP
 			// class.diffusion_rdf.php :1083-1089 `$ddo_value->value = $value->
 			// section_id`, lang null): one lang-less literal per linked record.
-			const id = atom.meta?.sourceId;
-			for (const link of atom.links) {
-				entries.push({
-					tipo: atom.meta?.tipo ?? null,
-					id: id === undefined || id === null ? null : String(id),
-					lang: null,
-					value: String(link.sectionId),
-				});
-			}
+			entries.push(...atom.links.map((link) => textEntryOf(atom, null, String(link.sectionId))));
 			continue;
 		}
 		if (atom.kind !== 'scalar') {
@@ -381,13 +404,16 @@ function textEntriesOf(atoms: MetaValueIR[], where: string): TextEntry[] {
 			);
 		}
 		if (atom.value === null) continue;
-		const id = atom.meta?.sourceId;
-		entries.push({
-			tipo: atom.meta?.tipo ?? null,
-			id: id === undefined || id === null ? null : String(id),
-			lang: atom.lang,
-			value: plainTextOf(atom.value, atom.meta),
-		});
+		const text = plainTextOf(atom.value, atom.meta);
+		const source = valueSourceOf(atom);
+		const known = bySource.get(source);
+		if (known !== undefined) {
+			known.value = joinValues(known.value, text);
+			continue;
+		}
+		const entry = textEntryOf(atom, atom.lang, text);
+		bySource.set(source, entry);
+		entries.push(entry);
 	}
 	return entries;
 }
@@ -665,7 +691,7 @@ async function buildProperty(
 			}
 			case 'typed_resource': {
 				const where = `rdf typed resource '${property.nodeTipo}'`;
-				const uri = await subjectIri(env, property.subject, record, where);
+				const uri = await subjectIri(env, property.subject, record, where, '');
 				state.graph.resource(uri, property.predicate);
 				return false;
 			}
@@ -828,3 +854,6 @@ export async function buildRdfRecordGraph(
 	await buildClass(env, state, section, rdfClass, record, 0);
 	return { graph: state.graph, errors: state.errors };
 }
+
+/** Test-only surface (engineering/CONVENTIONS.md §3). */
+export const __test = { textEntriesOf };

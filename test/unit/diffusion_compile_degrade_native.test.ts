@@ -296,6 +296,38 @@ describe('a ddo whose parent the map never reaches is named (RDA-552)', () => {
 	});
 });
 
+describe('a column with an empty ddo_map is named', () => {
+	const reasonsOf = async (process: Record<string, unknown> | undefined) => {
+		const field = { tipo: 'f_empty', label: 'rdf', ...(process === undefined ? {} : { process }) };
+		const plan = await compileElementPlan(ELEMENT_TIPO, compileOptions([field]));
+		expect(plan.sections[0]?.fields).toHaveLength(1);
+		return (plan.degradations ?? []).map(({ fieldId, reason }) => `${fieldId}:${reason}`);
+	};
+
+	test('it publishes empty for every record: the element compiles and the report names it', async () => {
+		expect(await reasonsOf({ ddo_map: [] })).toEqual(['f_empty:empty_ddo_map']);
+	});
+
+	test('a runtime parser is no source: still named', async () => {
+		const parser = [{ fn: 'parser_text::default_join' }];
+		expect(await reasonsOf({ ddo_map: [], parser })).toEqual(['f_empty:empty_ddo_map']);
+	});
+
+	test('CONTROL: an absent map, a parser_global step, a default or an empty value: nothing reported', async () => {
+		const parser = { fn: 'parser_global::publication_unix_timestamp' };
+		const controls = [
+			undefined,
+			{ ddo_map: [ddo('zzc36')] },
+			{ ddo_map: [], parser },
+			{ ddo_map: [], default_value: 'x' },
+			{ ddo_map: [], empty_value: 'x' },
+		];
+		for (const process of controls) {
+			expect(await reasonsOf(process), JSON.stringify(process)).toEqual([]);
+		}
+	});
+});
+
 describe('a ddo of an uninstalled package is skipped, never fatal', () => {
 	test('the element still compiles; the skip is a WARNING, not a degradation', async () => {
 		const plan = await compileElementPlan(

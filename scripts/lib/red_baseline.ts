@@ -68,6 +68,13 @@ export interface TierSpec {
 	 */
 	exactCounts: boolean;
 	/**
+	 * CHECK ONLY: judge these files of the tier and no other (scripts/lib/db_tier_plan.ts
+	 * splits the unit tier between jobs and stages). The frozen baseline is read through
+	 * {@link memberView}, and the scan floors give way to the exact list: every member must
+	 * report. A writer with members is refused: it would freeze a part as the whole.
+	 */
+	members?: readonly string[];
+	/**
 	 * The full writer (no flag) refuses to run anywhere but the CI IMAGE the tier is checked
 	 * in — see {@link ciImageMarkerMatches}. For a tier whose per-file floors and red set are
 	 * facts about the platform (the unit tier: media toolchain, uid, files a clone lacks),
@@ -430,7 +437,8 @@ export function buildBaseline(spec: TierSpec, run: ParityRun): RedBaseline {
  */
 export function loadBaseline(spec: TierSpec): RedBaseline {
 	const baseline = previousBaseline(spec);
-	if (baseline !== null) return baseline;
+	if (baseline !== null)
+		return spec.members === undefined ? baseline : memberView(baseline, spec.members);
 	throw new Error(
 		`${spec.id}_baseline: ${spec.baselinePath} is missing — the ratchet cannot run without it. Regenerate with: ${spec.fixCommand}.`,
 	);
@@ -456,6 +464,28 @@ function baselineShape(spec: TierSpec, parsed: unknown): RedBaseline {
 		);
 	}
 	return parsed as RedBaseline;
+}
+
+/**
+ * The frozen baseline as it stands for `members` alone: their reds, their floors, and the
+ * debt counts those reds add up to. Pure. The tier's size counts are dropped with the rest
+ * of the tier (a tier that freezes them exactly, `exactCounts`, is never split).
+ */
+export function memberView(baseline: RedBaseline, members: readonly string[]): RedBaseline {
+	const keep = new Set(members);
+	const only = <T>(table: Record<string, T>): Record<string, T> =>
+		Object.fromEntries(Object.entries(table).filter(([file]) => keep.has(file)));
+	const files = only(baseline.files);
+	return {
+		...baseline,
+		files,
+		per_file: only(baseline.per_file),
+		measured: {
+			...baseline.measured,
+			failing_files: Object.keys(files).length,
+			failing_tests: Object.values(files).flat().length,
+		},
+	};
 }
 
 export function computeDrift(spec: TierSpec, run: ParityRun, baseline: RedBaseline): TierDrift {
@@ -563,12 +593,20 @@ export function computeDrift(spec: TierSpec, run: ParityRun, baseline: RedBaseli
 		}
 	}
 
-	if (run.files.length < spec.fileFloor) {
+	if (spec.members !== undefined) {
+		// The exact list stands in for the scan floors: every member must report.
+		const silent = spec.members.filter((file) => run.perFile[file] === undefined);
+		if (silent.length > 0 || spec.members.length === 0)
+			drift.vacuity.push(
+				`${silent.length} of the ${spec.members.length} files of this part reported nothing.`,
+			);
+	}
+	if (spec.members === undefined && run.files.length < spec.fileFloor) {
 		drift.vacuity.push(
 			`only ${run.files.length} ${spec.id} FILES reported (< ${spec.fileFloor}) — the tier did not really run. Fix the runner, never the floor.`,
 		);
 	}
-	if (run.totals.tests < spec.testFloor) {
+	if (spec.members === undefined && run.totals.tests < spec.testFloor) {
 		drift.vacuity.push(
 			`only ${run.totals.tests} ${spec.id} CASES reported (< ${spec.testFloor}) — the tier did not really run. Fix the runner, never the floor.`,
 		);
@@ -985,6 +1023,12 @@ export function runBaselineCli(spec: TierSpec, io: BaselineCliIo = realBaselineC
 	const recordingNew = args.has('--record-new');
 	const writing =
 		recordingNew || (!args.has('--report') && !args.has('--check') && !wantsCheckJson(io.argv));
+	if (writing && spec.members !== undefined) {
+		io.error(
+			`${spec.id}_baseline: REFUSING to write — this run holds ${spec.members.length} files of the tier, not the tier.`,
+		);
+		io.exit(1);
+	}
 	if (writing && spec.recordOnlyInCiImage === true && !(io.inCiImage ?? ciImageMarkerMatches)()) {
 		const door = recordingNew
 			? 'bun run ci:local --docker --record-unit-baseline --new <file>[,<file>…]'

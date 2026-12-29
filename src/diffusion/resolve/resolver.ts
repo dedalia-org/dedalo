@@ -142,6 +142,7 @@ import type {
 	PublicationPlan,
 	ResolveStep,
 	SectionPlan,
+	ServiceFilterRef,
 } from '../plan/types.ts';
 import type { VirtualDiffusionTree } from '../plan/virtual_tree.ts';
 import { buildVirtualDiffusionTree } from '../plan/virtual_tree.ts';
@@ -197,11 +198,13 @@ import { inMainLanguage, labelsInMainLanguage } from './main_language.ts';
 import { MISCONFIGURED_FIELD_SUFFIX, MisconfiguredFieldError } from './misconfigured_field.ts';
 import { periodWordsOf } from './period_words.ts';
 import { phpStripTags } from './php_strip_tags.ts';
+import { RDF_SUBJECT_ERROR_FIELD, rdfColumnDocument } from './rdf_column.ts';
 import {
 	buildRdfRecordGraph,
 	type RdfGraphEnv,
 	type RdfPropertyError,
 	rdfReportSentence,
+	servicesRecord,
 } from './rdf_graph.ts';
 import type { RdfGraph, RdfRecordDocument } from './rdf_graph_ir.ts';
 import type { FieldIR, RecordIR, ResolvedLink } from './record_ir.ts';
@@ -209,6 +212,7 @@ import type { RewriterEnv } from './rewriters.ts';
 import { buildRewriterFns, phpArraySlice } from './rewriters.ts';
 import { refuseSecretValuePublication } from './secret_value_refusal.ts';
 import { readMatrixRecords, selectRecordBatches } from './selection.ts';
+import { keepServiceFiltered } from './service_filter.ts';
 import { mapParentToNorder, SiblingOrderMemo } from './sibling_order.ts';
 import {
 	resolveTermRecord,
@@ -437,7 +441,7 @@ export interface RunContext {
 	/** `${section_tipo}:${section_id}` → ancestor chain (memoized, cycle-safe).
 	 * BOUNDED like termCache (per distinct target record). */
 	ancestorCache: Map<string, ResolvedLink[]>;
-	/** `${record}|${section_filter}|${component_filter}` → inverse-ref locators
+	/** `${record}|${section_filter}|${component_filter}|…|${service_filter}` → inverse-ref locators
 	 * (relation_list::get_data — every mint/type column of one coin repeats
 	 * the SAME related-mode query, so this cache is load-bearing). BOUNDED in
 	 * entries AND total locators (LocatorRunMemo, RCD-35) — like the two below. */
@@ -488,6 +492,8 @@ export interface RunContext {
 	 * (info_value.ts — bounded; every field over one info component computes
 	 * its widgets once per record per run). */
 	infoItemsCache: Map<string, unknown[] | null>;
+	/** The run seen by each embedded RDF plan (PublicationPlan.embeddedRdf), by element tipo. */
+	embeddedRdf?: ReadonlyMap<string, RunContext>;
 	/** rdf: dd1010 entity record + base IRIs resolved this run (rdf_graph.ts). */
 	rdfBaseMemo: Map<string, string | null>;
 	/** component_external terminal (external_value.ts): the run's emission —
@@ -2522,6 +2528,26 @@ async function rootHierarchyParentId(
 	return found;
 }
 
+/** The memo key part of a stored filter: it belongs to the element's publication service. */
+function serviceFilterKey(
+	ctx: RunContext,
+	{ serviceFilter }: { serviceFilter?: ServiceFilterRef },
+): string {
+	return serviceFilter === undefined
+		? ''
+		: JSON.stringify([ctx.plan.rdf?.serviceType, serviceFilter]);
+}
+
+/** The linking records the element's stored filter keeps; all of them when the ddo names none. */
+async function serviceFiltered(
+	ctx: RunContext,
+	linking: StoredLocator[],
+	ref: ServiceFilterRef | undefined,
+): Promise<StoredLocator[]> {
+	if (ref === undefined || linking.length === 0) return linking;
+	return keepServiceFiltered(linking, ref, await servicesRecord(rdfGraphEnvOf(ctx)));
+}
+
 async function relationListLocators(
 	ctx: RunContext,
 	record: MatrixRecord,
@@ -2532,7 +2558,7 @@ async function relationListLocators(
 	// filters but different granularity would otherwise share a cache entry and
 	// whichever resolved first would win (dd_relations vs a 'dato_full' column
 	// both commonly declare no filters).
-	const cacheKey = `${RECORD_KEY(record.section_tipo, record.section_id)}|${(hop.sectionFilter ?? []).join(',')}|${(hop.componentFilter ?? []).join(',')}|${hop.dedupeSections === true ? 'dedup' : 'raw'}`;
+	const cacheKey = `${RECORD_KEY(record.section_tipo, record.section_id)}|${(hop.sectionFilter ?? []).join(',')}|${(hop.componentFilter ?? []).join(',')}|${hop.dedupeSections === true ? 'dedup' : 'raw'}|${serviceFilterKey(ctx, hop)}`;
 	const cached = ctx.relationListCache.get(cacheKey);
 	if (cached !== undefined) return cached;
 
@@ -2569,15 +2595,16 @@ async function relationListLocators(
 	// spans every table regardless, so without this filter v7 published dd153
 	// project rows that v6 never emits (informant.dd_relations).
 	const relationTables = new Set(await getRelationTables());
-	const locators: StoredLocator[] = [];
+	const linking: StoredLocator[] = [];
 	for (const hit of hits) {
 		const table = await linkedRecordTable(hit.section_tipo);
 		if (table === null || !relationTables.has(table)) continue;
-		locators.push({
+		linking.push({
 			section_tipo: hit.section_tipo,
 			section_id: String(hit.section_id),
 		});
 	}
+	const locators = await serviceFiltered(ctx, linking, hop.serviceFilter);
 	ctx.relationListCache.set(cacheKey, locators);
 	return locators;
 }
@@ -3631,6 +3658,64 @@ function mergeColumnsValues(
 // Record processing (gate → fields → transform → projection)
 // ---------------------------------------------------------------------------
 
+/** The two report lists of one record: every line, and the lines that hold its row back. */
+interface RecordReport {
+	errors: FieldResolutionError[];
+	failedFields: FieldResolutionError[];
+}
+
+/** A PUBLISHED record's column: its source chain, or the record's document of an RDF element. */
+async function columnAtoms(
+	ctx: RunContext,
+	prepared: PreparedField,
+	record: MatrixRecord,
+	level: number,
+	report: RecordReport,
+): Promise<MetaValueIR[]> {
+	const { rdfElementTipo } = prepared.field;
+	if (rdfElementTipo === undefined) {
+		return resolveFieldAtoms(ctx, prepared, record, level, true);
+	}
+	const xml = await rdfColumnValue(ctx, prepared.field, rdfElementTipo, record, report);
+	return xml === null ? [] : [{ kind: 'scalar', value: xml, lang: null }];
+}
+
+/**
+ * The record's document of an embedded RDF element, null when it has none. The element's class
+ * decides with its OWN publication gate, as it does for its file: a record it does not publish
+ * leaves the column empty. The report follows the document path's laws (rdfReportLines).
+ */
+async function rdfColumnValue(
+	ctx: RunContext,
+	field: FieldPlan,
+	elementTipo: string,
+	record: MatrixRecord,
+	report: RecordReport,
+): Promise<string | null> {
+	const embedded = ctx.embeddedRdf?.get(elementTipo);
+	if (embedded === undefined) {
+		throw new DedaloError('internal.invariant', {
+			message: `rdf column '${field.id}': the plan holds no compiled element '${elementTipo}'`,
+		});
+	}
+	const gate = await resolveGate(embedded, record);
+	if (gate.failure !== undefined) {
+		throw new DedaloError('diffusion.run_failed', { message: `rdf column gate: ${gate.failure}` });
+	}
+	if (gate.status === 'unpublish') return null;
+	const { xml, errors } = await rdfColumnDocument(rdfGraphEnvOf(embedded), record);
+	const fields = embedded.plan.sections.flatMap((section) => section.fields);
+	const { failed, cuts } = rdfReportLines(record, errors, (fieldId) => {
+		const property = fields.find((candidate) => candidate.id === fieldId);
+		return property === undefined
+			? field.columnName
+			: `${field.columnName} (${property.columnName})`;
+	});
+	report.failedFields.push(...failed);
+	report.errors.push(...failed, ...cuts);
+	return xml;
+}
+
 interface ProcessedRecord {
 	record: RecordIR;
 	rows: ProjectedRow[];
@@ -3660,6 +3745,7 @@ async function processRecord(
 	const untranslatedEmpty = new Set<string>();
 	const deferredMergeColumns: PreparedField[] = [];
 	const failedFields: FieldResolutionError[] = [];
+	const report: RecordReport = { errors, failedFields };
 
 	for (const field of sectionPlan.fields) {
 		const prepared = ctx.preparedFields.get(preparedFieldKey(sectionPlan.sectionTipo, field.id));
@@ -3698,8 +3784,7 @@ async function processRecord(
 
 		let langValues: ColumnLangValues = new Map();
 		try {
-			const gateStatus = status === 'publish';
-			let atoms = await resolveFieldAtoms(ctx, prepared, record, level, gateStatus);
+			let atoms = await columnAtoms(ctx, prepared, record, level, report);
 			if (atoms.length === 0 && field.policy.emptyValue !== undefined) {
 				// empty_value placeholder (chain_processor :369-384 intent).
 				atoms = [{ kind: 'scalar', value: field.policy.emptyValue, lang: null }];
@@ -3772,9 +3857,6 @@ async function processRecord(
 // ---------------------------------------------------------------------------
 // rdf — the record GRAPH instead of rows (T1-4, resolve/rdf_graph.ts)
 // ---------------------------------------------------------------------------
-
-/** Field id of the record-level rdf failure (its subject IRI could not be built). */
-const RDF_SUBJECT_ERROR_FIELD = '(rdf subject)';
 
 /**
  * DIFF-C for a record the walk REACHES without queueing it (RCY-242 / RCX-197;
@@ -3972,6 +4054,18 @@ export function rdfRecordOutcome(
 	outage: SkippedRecord | null,
 	columnOf: (fieldId: string) => string,
 ): { graph: RdfGraph | null; errors: FieldResolutionError[]; skipped?: SkippedRecord } {
+	const { failed, cuts } = rdfReportLines(record, built.errors, columnOf);
+	const skipped = heldBack(outage, heldBackOnFieldFailures(record, failed));
+	const errors = [...failed, ...cuts];
+	return skipped === null ? { graph: built.graph, errors } : { graph: null, errors, skipped };
+}
+
+/** A document's property reports as run lines: the failures (they hold it back) and the cuts. */
+function rdfReportLines(
+	record: MatrixRecord,
+	reports: readonly RdfPropertyError[],
+	columnOf: (fieldId: string) => string,
+): { failed: FieldResolutionError[]; cuts: FieldResolutionError[] } {
 	const lineOf = (
 		failure: { fieldId: string; message: string },
 		suffix = '',
@@ -3982,17 +4076,15 @@ export function rdfRecordOutcome(
 		columnName: columnOf(failure.fieldId),
 		message: failure.message + suffix,
 	});
-	const failed = built.errors
+	const failed = reports
 		.filter((report) => report.cut === undefined)
 		.map((report) => lineOf(report));
-	const cuts = built.errors
+	const cuts = reports
 		.filter((report) => report.cut !== undefined)
 		.map((report) =>
 			lineOf(report, report.cut === 'definition' ? MISCONFIGURED_FIELD_SUFFIX : RDF_CUT_SUFFIX),
 		);
-	const skipped = heldBack(outage, heldBackOnFieldFailures(record, failed));
-	const errors = [...failed, ...cuts];
-	return skipped === null ? { graph: built.graph, errors } : { graph: null, errors, skipped };
+	return { failed, cuts };
 }
 
 /** One rdf record: gate, then its graph (or the reason it has none). */
@@ -4173,6 +4265,73 @@ async function* drainKey(
 }
 
 /**
+ * Rewriter recovery needs the ontology tree (transitional — see module doc); the section
+ * publishable override does NOT (it is a plan fact). get_diffusion_iconography fields also read
+ * the tree: the compiler keeps hop fns as warnings, so the fn ddo's OPTIONS live only in the
+ * ontology.
+ */
+function readsOntologyTree(plan: PublicationPlan): boolean {
+	return plan.warnings.some(
+		(warning) =>
+			warning.startsWith('rewriter:') ||
+			warning.startsWith('relation-hop-fn:get_diffusion_iconography@'),
+	);
+}
+
+const embeddedPlansOf = (plan: PublicationPlan): PublicationPlan[] =>
+	Object.values(plan.embeddedRdf ?? {});
+
+/**
+ * The run as each embedded RDF plan sees it: the same records and caches, its own plan facts. Its
+ * links go as deep as the installation says, never as this run's levels (they queue records): a
+ * shallow run must not replace a column's document with a smaller one.
+ */
+async function embeddedRunsOf(
+	ctx: RunContext,
+	tree: VirtualDiffusionTree | null,
+): Promise<Map<string, RunContext>> {
+	const runs = new Map<string, RunContext>();
+	for (const plan of embeddedPlansOf(ctx.plan)) {
+		const state = await planRunState(plan, tree, ctx.options.runStartedAt);
+		runs.set(plan.elementTipo, { ...ctx, ...state, plan, maxLevels: plan.recursion.maxLevels });
+	}
+	return runs;
+}
+
+/** The part of a run's context that is the PLAN's: everything else is the run's. */
+async function planRunState(
+	plan: PublicationPlan,
+	tree: VirtualDiffusionTree | null,
+	runStartedAt: number,
+): Promise<
+	Pick<
+		RunContext,
+		| 'sectionPlans'
+		| 'planTables'
+		| 'sectionPublishableOverride'
+		| 'preparedFields'
+		| 'rewriterFns'
+		| 'rdfBaseMemo'
+	>
+> {
+	const { sections } = plan;
+	const planTables = new Map(sections.map((section) => [section.sectionTipo, section.tableName]));
+	const rewriterEnv: RewriterEnv = { planTables, runStartedAt };
+	return {
+		sectionPlans: new Map(sections.map((section) => [section.sectionTipo, section])),
+		planTables,
+		// Table-level is_publishable is COMPILED into the SectionPlan (T2-DIF-1):
+		// read from the plan, never from the (often absent) tree.
+		sectionPublishableOverride: new Map(
+			sections.map((section) => [section.sectionTipo, section.publishable ?? null]),
+		),
+		preparedFields: await prepareFields(plan, tree),
+		rewriterFns: buildRewriterFns(rewriterEnv),
+		rdfBaseMemo: new Map(),
+	};
+}
+
+/**
  * Resolve one publication run: primary keyset batches of options.sectionTipo,
  * then the breadth-first frontier (linked plan-section records) level by
  * level. See the module doc for the full contract; every yield is a durable
@@ -4192,28 +4351,9 @@ export async function* resolvePublication(
 		throw new Error('diffusion resolver: options.runStartedAt (epoch seconds) is required');
 	}
 
-	// Rewriter recovery needs the ontology tree (transitional — see module
-	// doc); the section publishable override does NOT (it is a plan fact). Reuse the caller's when provided.
-	// get_diffusion_iconography fields also read the tree: the compiler keeps
-	// hop fns as warnings, so the fn ddo's OPTIONS live only in the ontology.
-	const needsRecovery = plan.warnings.some(
-		(warning) =>
-			warning.startsWith('rewriter:') ||
-			warning.startsWith('relation-hop-fn:get_diffusion_iconography@'),
-	);
+	const needsRecovery = [plan, ...embeddedPlansOf(plan)].some(readsOntologyTree);
 	const tree = options.tree ?? (needsRecovery ? await buildVirtualDiffusionTree() : null);
-
-	const sectionPlans = new Map(plan.sections.map((section) => [section.sectionTipo, section]));
-	const planTables = new Map(
-		plan.sections.map((section) => [section.sectionTipo, section.tableName]),
-	);
-	// Table-level is_publishable is COMPILED into the SectionPlan (T2-DIF-1):
-	// read from the plan, never from the (often absent) tree.
-	const sectionPublishableOverride = new Map<string, boolean | null>(
-		plan.sections.map((section) => [section.sectionTipo, section.publishable ?? null]),
-	);
-
-	const rewriterEnv: RewriterEnv = { planTables, runStartedAt: options.runStartedAt };
+	const { runStartedAt } = options;
 	const ctx: RunContext = {
 		plan,
 		stopRequested: throttledStopProbe(options.shouldStop),
@@ -4225,11 +4365,7 @@ export async function* resolvePublication(
 		},
 		maxLevels: options.maxLevels ?? plan.recursion.maxLevels,
 		batchSize: options.batchSize ?? 500,
-		rewriterFns: buildRewriterFns(rewriterEnv),
-		sectionPlans,
-		planTables,
-		sectionPublishableOverride,
-		preparedFields: await prepareFields(plan, tree),
+		...(await planRunState(plan, tree, runStartedAt)),
 		tableCache: new Map(),
 		publicationTipoCache: new Map(),
 		parentTipoCache: new Map(),
@@ -4249,7 +4385,6 @@ export async function* resolvePublication(
 		geoPairCache: new Map(),
 		svgTagPathMemo: createSvgTagPathMemo(),
 		infoItemsCache: new Map(),
-		rdfBaseMemo: new Map(),
 		externalEmission: new EmissionContext(),
 		externalDegradations: [],
 		// A resumed run starts from the replayed ledger state (copies — the
@@ -4262,6 +4397,7 @@ export async function* resolvePublication(
 		),
 		pendingLedger: [],
 	};
+	ctx.embeddedRdf = await embeddedRunsOf(ctx, tree);
 
 	// Stage C: primary selection, keyset-batched.
 	const sqo: Sqo = options.sqo ?? { section_tipo: options.sectionTipo };

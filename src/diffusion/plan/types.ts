@@ -62,6 +62,8 @@ export type ResolveStep =
 			sectionFilter?: string[];
 			/** relation_list ddo component_filter: relation-origin whitelist. */
 			componentFilter?: string[];
+			/** relation_list ddo service_filter (rdf elements only): see ServiceFilterRef. */
+			serviceFilter?: ServiceFilterRef;
 			/**
 			 * ddo data_slice — PHP array_slice(locators, offset, length), applied
 			 * BEFORE the hop resolves (frozen oracle class.relation_list.php
@@ -148,6 +150,19 @@ export type ResolveStep =
 			/** Machine-readable cause; mirrors PlanDegradation.reason. */
 			reason: 'dangling_ddo_tipo';
 	  };
+
+/**
+ * A relation_list ddo's `service_filter`: keep only the linking records that match a search
+ * filter STORED in the publication-services record (dd1010) of the installation's entity and the
+ * element's service type (WC-2026-12-28-rdf-relation-list-service-filter). The stored value is
+ * `{ <title>: [{ id, filter }] }`; no entry of that title and id = no filter.
+ */
+export interface ServiceFilterRef {
+	/** The dd1010 component_json that holds the filters. */
+	componentTipo: string;
+	title: string;
+	id: string;
+}
 
 /** The accepted ddo `level` values of a relation hop. */
 export const HOP_LEVELS = ['group', 'record'] as const;
@@ -248,6 +263,11 @@ export interface FieldPlan {
 	sourceChain: ResolveStep[];
 	/** Runtime transforms (rewriter fns already absorbed into the plan). */
 	transform: ParserStepConfig[];
+	/**
+	 * `parser_global::rdf_document`: the column holds the record's RDF document of this element, a
+	 * key of PublicationPlan.embeddedRdf. The field reads no component (`sourceChain` is empty).
+	 */
+	rdfElementTipo?: string | undefined;
 	column: ColumnDef;
 	policy: FieldPolicy;
 	/** 'string' | 'int' | 'json' — final stringification hint. */
@@ -304,14 +324,15 @@ export interface SectionPlan {
  * A subject IRI recipe (PHP resolve_base_uri + resolve_var_uri): the base IRI
  * is the dd1010 publication-service entry of the element's entity whose
  * `title` equals `baseTitle`; the record part is the var_uri components'
- * values (or the section_id when none), then the `#` fragment.
+ * values, then the `#` fragment. With no component it is the section_id, or
+ * nothing for a typed resource (WC-2026-12-28-rdf-typed-resource-base-iri).
  */
 export interface RdfUriSpec {
 	/** base_uri_entity.title ('self' already resolved to the node name). */
 	baseTitle: string;
 	/** base_uri_entity.component_tipo — the dd1010 component_iri holding the bases. */
 	baseComponentTipo: string;
-	/** var_uri component parts (absent ⇒ the record's section_id). */
+	/** var_uri component parts (absent ⇒ the section_id; nothing for a typed resource). */
 	varUri?: { componentTipo: string; model: string }[];
 	/** var_uri `#` literal, appended LAST (a fragment ends an IRI). */
 	fragment?: string;
@@ -502,8 +523,18 @@ export interface PlanDegradation {
 	 *
 	 * `unreachable_ddo` (RDA-552): the ddo's `parent` chain does not reach the
 	 * record, so nothing ever executes it.
+	 *
+	 * `rdf_element_not_in_domain`: a `parser_global::rdf_document` column names an RDF element the
+	 * diffusion domain does not hold, so the column publishes empty.
+	 *
+	 * `empty_ddo_map`: a published column declares `ddo_map: []` and no other source.
 	 */
-	reason: 'dangling_ddo_tipo' | 'retired_parser_spelling' | 'unreachable_ddo';
+	reason:
+		| 'dangling_ddo_tipo'
+		| 'retired_parser_spelling'
+		| 'unreachable_ddo'
+		| 'rdf_element_not_in_domain'
+		| 'empty_ddo_map';
 	/** The offending ddo tipo (empty for a degradation that is not about a ddo). */
 	ddoTipo: string;
 	/**
@@ -532,6 +563,8 @@ export interface PublicationPlan {
 	langPolicy: PlanLangPolicy;
 	/** rdf elements only: namespaces + service type (plan/rdf_compile.ts). */
 	rdf?: RdfElementPlan;
+	/** The compiled RDF elements this plan's columns publish (FieldPlan.rdfElementTipo). Absent = none. */
+	embeddedRdf?: Readonly<Record<string, PublicationPlan>>;
 	/** Compile diagnostics surfaced by the `validate` action (never silent). */
 	warnings: string[];
 	/**

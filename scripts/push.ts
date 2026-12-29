@@ -7,8 +7,8 @@
  *   bun run push --dry-run    # print the plan (alignment, remote tips); change nothing
  *
  * --internal (2026-10-10) is the day-to-day landing: the hook gates a push to the
- * internal remote HERMETIC-ONLY (~3 min) and the nightly full gate runs db/instance on
- * gitdedalo/master. The plain form publishes to the public mirrors too, which the hook
+ * internal remote HERMETIC-ONLY (~3 min) and `bun run push:nightly` takes gitdedalo/master
+ * to GitHub, where db/instance run. The plain form publishes to the public mirrors too, which the hook
  * gates FULL. The hook decides the level by the remote's URL, not by this list — a
  * `gitdedalo` remote pointing anywhere else is gated full.
  *

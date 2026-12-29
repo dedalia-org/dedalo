@@ -56,7 +56,7 @@
  *      business: it is executed there against stubbed run listings.
  *   G. Every executing workflow that runs a tier root FIRES on the events work lands
  *      through: `pull_request` bare (no paths/branches/types narrowing) and `push` to
- *      exactly LANDING_BRANCHES (`master`, `v7`; held equal both ways so neither the
+ *      exactly LANDING_BRANCHES (`master`, `v7`, `nightly`; held equal both ways so neither the
  *      constant nor the files can drift alone). The GitLab mirror's tier job carries no
  *      `allow_failure`, no `when: manual|never`, rules for merge requests AND the
  *      default branch, and the run line as its whole script item. Measured: every
@@ -111,6 +111,10 @@
  *      covers what one run does not execute; this leg measures the outcome, the daemon
  *      packages' background jobs included (RDA-1621, 1763). VERDICTLESS_COMMANDS names the
  *      commands that judge nothing.
+ *   N. The parts db.yml splits the DB tier into are the WHOLE tier: its matrix is 1/N … N/N
+ *      and `mariadb`, the real script run (stubbed) once per part records every check of the
+ *      tier exactly once, a value that is no part is refused, `db` fails unless every part
+ *      succeeded, and db_parts_total.sh reds a file that no part, or two parts, reported.
  *
  * WHAT IS NOT GATED, and said so rather than pretended: GitHub branch protection is
  * owner-only and unobservable from the repo. The required checks (`ci / hermetic`,
@@ -149,6 +153,7 @@ import {
 	type TierSpec,
 } from '../../scripts/lib/red_baseline.ts';
 import { TEST_TIMEOUT_FLAG } from '../../scripts/lib/test_flags.ts';
+import { tierFiles } from '../../scripts/lib/test_order.ts';
 import { workflowEvents, type YamlMap } from '../helpers/workflow_yaml.ts';
 
 const ROOT = resolve(import.meta.dir, '../..');
@@ -693,8 +698,10 @@ const LOCAL_ONLY_SCRIPTS: ReadonlyMap<string, string> = new Map([
 		'test:client:server',
 		'Keeps the client suite server alive for BROWSING a page by hand (scripts/client_test_serve.ts); the suite that asserts is test:client, which the instance tier runs.',
 	],
-	// 'ci:local' left this map 2026-10-10: nightly.yml's full_gate job runs it by name — the
-	// full gate of the internal remote (gitdedalo/master), ci_workflow_tripwire rule 20.
+	[
+		'ci:local',
+		'Runs the hosted tiers on a developer machine, in the CI image, for the pre-push hook; the workflows run the same tier scripts directly, and ci_local_native holds what it does with them.',
+	],
 	[
 		'test:pubhost:init',
 		'The Debian provision-init drill creates accounts, runs systemd as PID 1, polkit and a real web/FPM reload, and kill -9s a root process, so it needs a PRIVILEGED container with a writable cgroup2. Every hosted tier job already runs INSIDE the CI image as a `container:` with no Docker daemon and no privilege, and handing a pull request one would give it root on the runner (engineering/CI.md, Local-only drills of the guided install).',
@@ -930,6 +937,9 @@ function drillScript(
 					// expectation. Leg J asks for the lanes itself.
 					DEDALO_CI_UNIT_BINS: undefined,
 					DEDALO_CI_INSTANCE_LANES: undefined,
+					// …and whole: GitHub's db.yml takes it in parts, which leg N drills itself.
+					DEDALO_CI_DB_PART: undefined,
+					DEDALO_CI_DB_RAN_OUT: undefined,
 					// …and never into the run's log mount: under ci:local --docker the tiers run AT
 					// ONCE and share /ci-out/logs, so a drilled root writing there (instance lanes,
 					// hermetic's daemon logs) truncated the REAL tier's live logs — measured
@@ -1974,10 +1984,111 @@ describe('tier wiring — every gate is reached by a workflow that executes', ()
 		// The floor: the DB tier runs BOTH checks (the unit one blocking since 2026-10-02).
 		// (unset DEDALO_CI_UNIT_BINS = serial, `--bins=1`; ci:local and GitHub's db.yml shard.)
 		expect(checked.get('scripts/ci/db_tier.sh')).toEqual([
-			'run scripts/unit_baseline.ts --check --bins=1',
+			'run scripts/unit_baseline.ts --check --part=1/1 --bins=1',
 			'run scripts/parity_baseline.ts --check',
 		]);
 	}, 120_000);
+
+	// Leg N
+	test("N. db.yml's parts are the whole DB tier, each check once, and `db` is their verdict", () => {
+		type Step = { run?: string; env?: Record<string, string>; uses?: string };
+		type Job = {
+			needs?: string[];
+			env?: Record<string, string>;
+			strategy?: { 'fail-fast'?: boolean; matrix?: Record<string, string[]> };
+			steps: Step[];
+		};
+		const { jobs } = Bun.YAML.parse(read('.github/workflows/db.yml')) as {
+			jobs: Record<string, Job>;
+		};
+		const split = jobs.db_part as Job;
+		const parts = split.strategy?.matrix?.part ?? [];
+		const count = parts.length - 1;
+		expect(count).toBeGreaterThanOrEqual(1);
+		expect(parts).toEqual([
+			...Array.from({ length: count }, (_, i) => `${i + 1}/${count}`),
+			'mariadb',
+		]);
+		// Nothing drops a part (`exclude`, a second axis) and a red one stops no other.
+		expect(Object.keys(split.strategy?.matrix ?? {})).toEqual(['part']);
+		expect(split.strategy?.['fail-fast']).toBe(false);
+		expect(split.env?.DEDALO_CI_DB_PART).toBe('${{ matrix.part }}');
+
+		// THE REAL SCRIPT, once per part.
+		const script = join(ROOT, 'scripts/ci/db_tier.sh');
+		const judged = (part: string | undefined) => {
+			const run = drillScript(
+				script,
+				undefined,
+				undefined,
+				part === undefined ? {} : { DEDALO_CI_DB_PART: part },
+			);
+			expect(run.code, `part ${part}${drillTail(run)}`).toBe(0);
+			const lines = run.invocations.map((inv) => inv.argv.join(' '));
+			// The plan is checked in every part, against that part's own count.
+			const plan = lines.filter((line) => line.startsWith('run scripts/ci/db_tier_plan_check.ts '));
+			expect(plan).toHaveLength(1);
+			expect(plan[0]?.split(' ')[2]).toBe(part?.includes('/') ? String(count) : '1');
+			return lines.filter((line) =>
+				/^run scripts\/(?:unit_baseline|parity_baseline|ci\/mariadb_tier)\.ts/.test(line),
+			);
+		};
+		const rest = ['run scripts/parity_baseline.ts --check', 'run scripts/ci/mariadb_tier.ts'];
+		expect(judged(undefined)).toEqual([
+			'run scripts/unit_baseline.ts --check --part=1/1 --bins=1',
+			...rest,
+		]);
+		expect(parts.flatMap((part) => judged(part))).toEqual([
+			...parts
+				.slice(0, -1)
+				.map((part) => `run scripts/unit_baseline.ts --check --part=${part} --bins=1`),
+			...rest,
+		]);
+		const typo = drillScript(script, undefined, undefined, { DEDALO_CI_DB_PART: 'mariabd' });
+		expect(typo.code).toBe(2);
+
+		// THE VERDICT: `db` runs after a red part too, so its first step must ask.
+		const verdict = jobs.db as Job;
+		expect(verdict.needs).toEqual(['dedupe', 'db_part']);
+		const ask = verdict.steps[0] as Step;
+		expect(ask.env).toEqual({ PARTS: '${{ needs.db_part.result }}' });
+		const answer = (result: string) =>
+			Bun.spawnSync(['bash', '-e', '-c', ask.run as string], {
+				env: { PATH: process.env.PATH ?? '/usr/bin:/bin', PARTS: result },
+				stdout: 'ignore',
+			}).exitCode;
+		expect(answer('success')).toBe(0);
+		for (const red of ['failure', 'cancelled', 'skipped', '']) expect(answer(red)).toBe(1);
+		expect(verdict.steps.at(-1)?.run).toMatch(/^bash scripts\/db_parts_total\.sh \S+$/);
+	}, 120_000);
+
+	test('N. db_parts_total.sh reds a file no part reported, or two did', () => {
+		const files = tierFiles(['test/unit', 'test/integration'], ROOT);
+		const dir = mkdtempSync(join(tmpdir(), 'tier_wiring_parts_'));
+		try {
+			const total = (...lists: string[][]) => {
+				for (const [i, list] of lists.entries())
+					writeFileSync(join(dir, `ran-${i}.txt`), list.map((file) => `${file}\n`).join(''));
+				const run = Bun.spawnSync(['bash', join(ROOT, 'scripts/db_parts_total.sh'), dir], {
+					stdout: 'pipe',
+					stderr: 'pipe',
+				});
+				return { code: run.exitCode, out: run.stdout.toString() };
+			};
+			const half = Math.floor(files.length / 2);
+			const [first, second] = [files.slice(0, half), files.slice(half)];
+			expect(total(first, second).code).toBe(0);
+			const lost = total(first.slice(1), second);
+			expect(lost.code).toBe(1);
+			expect(lost.out).toContain(`< ${first[0]}`);
+			const twice = total(first, [first[0] as string, ...second]);
+			expect(twice.code).toBe(1);
+			expect(twice.out).toContain(`> ${first[0]}`);
+			expect(total([], []).code).toBe(1);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
 
 	// Leg M
 	test('M. controls: a verdict lost anywhere on its way is reported, per directory', () => {
@@ -2230,12 +2341,12 @@ describe('tier wiring — every gate is reached by a workflow that executes', ()
 		// GATE-03(c): "the development branch is dark"); (T2) pull_request narrowed
 		// with paths-ignore; (T3) a conditioned upstream job the tier `needs`.
 		const good =
-			'name: x\non:\n  pull_request:\n  push:\n    branches: [master, v7]\n  workflow_dispatch:\n\njobs:\n';
+			'name: x\non:\n  pull_request:\n  push:\n    branches: [master, v7, nightly]\n  workflow_dispatch:\n\njobs:\n';
 		expect(triggerFaults('x.yml', good)).toEqual([]);
-		expect(triggerFaults('x.yml', good.replace('[master, v7]', '[master]'))).toHaveLength(1);
-		expect(triggerFaults('x.yml', good.replace('[master, v7]', '[master, v7, main]'))).toHaveLength(
-			1,
-		);
+		expect(
+			triggerFaults('x.yml', good.replace('[master, v7, nightly]', '[master, nightly]')),
+		).toHaveLength(1);
+		expect(triggerFaults('x.yml', good.replace('nightly]', 'nightly, main]'))).toHaveLength(1);
 		expect(
 			triggerFaults(
 				'x.yml',
@@ -2248,7 +2359,7 @@ describe('tier wiring — every gate is reached by a workflow that executes', ()
 		expect(
 			triggerFaults(
 				'x.yml',
-				'on:\n  pull_request:\n  push:\n    branches:\n      - master\n      - v7\njobs:\n',
+				'on:\n  pull_request:\n  push:\n    branches:\n      - master\n      - v7\n      - nightly\njobs:\n',
 			),
 		).toEqual([]);
 		const gated =
@@ -2644,9 +2755,10 @@ function prematureExits(text: string): string[] {
  * red (the audit's GATE-03(c): "the development branch is dark"), and a branch a tier
  * names that is not here is red too, so the constant cannot drift from the files.
  * `master` is the default branch (merges); `v7` is where development commits land
- * directly (engineering/CI.md, branch protection on BOTH).
+ * directly (engineering/CI.md, branch protection on BOTH); `nightly` is where a day's
+ * internal work is run in full before master receives it (`bun run push:nightly`).
  */
-const LANDING_BRANCHES: readonly string[] = ['master', 'v7'];
+const LANDING_BRANCHES: readonly string[] = ['master', 'v7', 'nightly'];
 
 interface Trigger {
 	/** Sub-keys of the event (`branches`, `paths-ignore`, `types`…) → their scalar/list text. */

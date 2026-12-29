@@ -3,7 +3,7 @@
 # DB CI TIER — the gates that need a live Postgres, on a HOSTED runner.
 #
 # The single source of truth for the DB gate, the same way scripts/ci/hermetic.sh
-# is for the hermetic one: the GitHub Actions `db` job runs THIS script, so a
+# is for the hermetic one: the GitHub Actions `db_part` jobs run THIS script, so a
 # developer reproducing a CI failure runs exactly what CI ran.
 #
 # WHY THIS EXISTS. Until now the DB tier lived only in
@@ -218,19 +218,30 @@ DB_TIER_TRIPWIRES=(
 # entire 725-file unit tier. `tier_execution_tripwire` holds the accumulator in place
 # in both scripts. (tier_status itself is declared above, before the MariaDB start.)
 
-echo "== db_tier: DB-backed tripwires (${#DB_TIER_TRIPWIRES[@]})"
-# --timeout=300000 is a LITERAL COPY of TEST_TIMEOUT_MS in scripts/lib/test_flags.ts, which is
-# the source of truth; a shell script cannot import it, and a `bun -e` readback would add a
-# bun subprocess to every CI tier for a copy that would still exist. A tripwire gate keeps
-# this literal in step with the constant. It is on the command line and not in bunfig.toml
-# because Bun 1.4.0 SILENTLY IGNORES `[test] timeout`. These gates are DB-backed, so they are
-# the ones a 5000 ms cap truncates first.
-tw_rc=0
-# Sorted `./` paths, never the bare array: a bare name is a bun FILTER run in readdir
-# order (per host). scripts/ci/test_order.sh; gate: tier_file_order_tripwire.
-order_test_paths "${DB_TIER_TRIPWIRES[@]}" || tw_rc=$?
-bun test --timeout=300000 "${TEST_ORDER_PATHS[@]}" || tw_rc=$?
-[ "$tw_rc" -eq 0 ] || { echo "== db_tier: RED in DB-backed tripwires (exit $tw_rc)"; tier_status=1; }
+# ── WHICH STAGES THIS RUN TAKES ──────────────────────────────────────────────
+#
+# Unset: all of them (ci:local, a hand run). GitHub's db.yml splits them between jobs, each
+# with its own Postgres: `M/N` = the M-th of N parts of the unit tier; `mariadb` = the parity
+# tier and the MariaDB tier. Any other value is refused: a typo must not run nothing.
+db_part="${DEDALO_CI_DB_PART:-}"
+unit_part=1/1
+case "$db_part" in
+'' | mariadb) ;;
+[1-9]/[1-9]) unit_part="$db_part" ;;
+*) echo "== db_tier: RED — DEDALO_CI_DB_PART='$db_part' is not M/N or mariadb"; exit 2 ;;
+esac
+
+# ── EACH FILE ONCE ───────────────────────────────────────────────────────────
+#
+# The DB-backed tripwires had a stage of their own and ran again in the unit tier: 996 s of
+# a 6,712 s job on GitHub (b30b46cf1d). They run once now, in the unit tier or, when they
+# use MariaDB, in the MariaDB tier. This check refuses a plan that loses a file, runs one
+# twice or leaves out a tripwire of the array above; that each one RAN is judged by its
+# floor in engineering/unit_baseline.json (scripts/lib/db_tier_plan.ts).
+echo "== db_tier: the plan holds every unit-tier file once, the ${#DB_TIER_TRIPWIRES[@]} DB-backed tripwires among them"
+plan_rc=0
+bun run scripts/ci/db_tier_plan_check.ts "${unit_part#*/}" "${DB_TIER_TRIPWIRES[@]}" || plan_rc=$?
+[ "$plan_rc" -eq 0 ] || { echo "== db_tier: RED in the plan (exit $plan_rc)"; tier_status=1; }
 
 # ── THE UNIT TIER — the 685 files that used to execute NOWHERE ───────────────
 #
@@ -249,9 +260,9 @@ bun test --timeout=300000 "${TEST_ORDER_PATHS[@]}" || tw_rc=$?
 # outlive the bugs it names. Why any red is there is written into the baseline's own
 # `rule` field.
 #
-# The overlap with the arrays above is deliberate and cheap: the tripwire stage proves
-# those gates run under their own named tier with the right environment, this stage
-# proves nothing has been left with no home at all.
+# NO MARIADB HERE. The files that acquire the suite MariaDB run in the MariaDB tier below,
+# which judges their floors. Every bin of this stage has its own MariaDB server up and must
+# make no connection to it (scripts/lib/unit_contact.ts).
 #
 # BLOCKING (2026-10-02). A NEW red — an unlisted failure, a listed test that now passes, a
 # per-file floor that fell — fails the db tier like any other stage. It was ADVISORY from
@@ -269,8 +280,8 @@ bun test --timeout=300000 "${TEST_ORDER_PATHS[@]}" || tw_rc=$?
 # RECORD MODE. `DEDALO_CI_UNIT_RECORD_OUT=<dir>` (set only by `ci:local --docker
 # --record-unit-baseline`, which mounts <dir> writable at /ci-out) makes this stage the
 # baseline WRITER instead of the check: the record is taken HERE, after the same suite
-# build, MariaDB start, dependency install and DB-tripwire stage the check runs after —
-# one preparation, no copy of it to drift. `DEDALO_CI_UNIT_RECORD_ALLOW=1` adds
+# build, MariaDB start and dependency install the check runs after — one preparation, no
+# copy of it to drift. It records the WHOLE tier in one serial run, the MariaDB files included. `DEDALO_CI_UNIT_RECORD_ALLOW=1` adds
 # --allow-regression (ci:local demands a --reason with it). `DEDALO_CI_UNIT_RECORD_NEW=<files>`
 # (space-separated, shape-checked by ci:local) runs `--record-new <files>` instead: only
 # those new files' floors. Both writers refuse outside the CI image
@@ -285,9 +296,11 @@ bun test --timeout=300000 "${TEST_ORDER_PATHS[@]}" || tw_rc=$?
 # (scripts/lib/tier_run.ts runTierSharded). The recording stays serial: it defines the
 # baseline. The clones are swept on exit, so the suite database the parity and MariaDB
 # stages read afterwards carries no unit-pass residue.
-echo "== db_tier: unit tier (test/unit + test/integration) vs its frozen red baseline"
+echo "== db_tier: unit tier (test/unit + test/integration), part $unit_part, vs its frozen red baseline"
 unit_rc=0
-if [ -n "${DEDALO_CI_UNIT_RECORD_OUT:-}" ]; then
+if [ "$db_part" = mariadb ]; then
+	echo "   runs in the other parts"
+elif [ -n "${DEDALO_CI_UNIT_RECORD_OUT:-}" ]; then
 	echo "== db_tier: RECORDING engineering/unit_baseline.json (ci:local --record-unit-baseline)"
 	record_rc=0
 	record_args=''
@@ -298,7 +311,7 @@ if [ -n "${DEDALO_CI_UNIT_RECORD_OUT:-}" ]; then
 	[ "$record_rc" -eq 0 ] || { echo "== db_tier: RED in the unit-baseline recording (exit $record_rc) — nothing copied out"; tier_status=1; }
 	[ "$record_rc" -ne 0 ] || cp engineering/unit_baseline.json "$DEDALO_CI_UNIT_RECORD_OUT/unit_baseline.json"
 else
-	bun run scripts/unit_baseline.ts --check --bins="${DEDALO_CI_UNIT_BINS:-1}" || unit_rc=$?
+	bun run scripts/unit_baseline.ts --check --part="$unit_part" --bins="${DEDALO_CI_UNIT_BINS:-1}" || unit_rc=$?
 fi
 [ "$unit_rc" -eq 0 ] || { echo "== db_tier: RED in the unit tier (exit $unit_rc)"; tier_status=1; }
 
@@ -320,7 +333,9 @@ fi
 # A refused write is RED; ci:local copies the written file only if this whole tier is green.
 echo "== db_tier: parity tier vs its frozen red baseline"
 parity_rc=0
-if [ -n "${DEDALO_CI_PARITY_RECORD_OUT:-}" ]; then
+if [ "${db_part:-mariadb}" != mariadb ]; then
+	echo "   runs in the mariadb part"
+elif [ -n "${DEDALO_CI_PARITY_RECORD_OUT:-}" ]; then
 	echo "== db_tier: RECORDING engineering/parity_baseline.json (ci:local --record-parity-baseline)"
 	precord_args=''
 	[ "${DEDALO_CI_PARITY_RECORD_ALLOW:-0}" != 1 ] || precord_args=--allow-regression
@@ -343,19 +358,21 @@ fi
 # run must move it by 0, a one-row write by >0). `skipped === 0` per file is what
 # closes the partial skip the unit baseline cannot see.
 #
-# LAST, AFTER THE PARITY TIER — ON PURPOSE (review 2026-09-30). The stage re-runs its 8
-# set files one by one and, for leg 1b, ~170 test/unit + test/parity files in one extra
-# armed batch — many of which write to the suite Postgres. Before the unit and parity
-# tiers that was an extra partial pass of the suite on the database whose state their
-# baselines were recorded in: exactly one unit pass, then parity. Repeated passes grow
-# matrix_users and redden parity gates (measured), so the parity verdict could move with
-# no code change. Here nothing measured on the suite Postgres runs after it. GATED, not
-# described: tier_wiring leg K runs this script with its commands stubbed and reds any
-# command recorded after this stage other than the EXIT trap's stop. Keep it the last
-# stage. The server it needs is the one started above; the EXIT trap still stops it.
+# These files run nowhere else, so this stage also holds them to their floors in the unit
+# baseline.
+#
+# LAST, AFTER THE PARITY TIER — ON PURPOSE (review 2026-09-30). Leg 1b runs the parity files
+# again, armed, and the set files write to the suite Postgres; repeated passes grow
+# matrix_users and redden parity gates (measured). Nothing measured on the suite Postgres
+# runs after this stage. GATED, not described: tier_wiring leg K runs this script with its
+# commands stubbed and reds any command recorded after it other than the EXIT trap's stop.
 echo "== db_tier: MariaDB tier — every MariaDB gate ran on the suite server, and the gates' own rows landed there"
 mtier_rc=0
-bun run scripts/ci/mariadb_tier.ts || mtier_rc=$?
+if [ "${db_part:-mariadb}" != mariadb ]; then
+	echo "   runs in the mariadb part"
+else
+	bun run scripts/ci/mariadb_tier.ts || mtier_rc=$?
+fi
 [ "$mtier_rc" -eq 0 ] || { echo "== db_tier: RED in the MariaDB tier (exit $mtier_rc)"; tier_status=1; }
 
 [ "$tier_status" -eq 0 ] || { echo "== db_tier: RED"; exit 1; }

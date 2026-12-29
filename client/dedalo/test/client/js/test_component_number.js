@@ -9,6 +9,7 @@ import {get_instance} from '../../../core/common/js/instances.js'
 import {event_manager} from '../../../core/common/js/event_manager.js'
 import {is_empty} from '../../../core/component_common/js/component_common.js'
 import {ui} from '../../../core/common/js/ui.js'
+import {assert_saved, stored_entries} from './save_outcome.js'
 
 
 
@@ -266,46 +267,59 @@ describe(`COMPONENT_NUMBER DATA OPERATIONS`, function() {
 
 	it(`change data via change_value (update)`, async function() {
 
-		const data		= instance.data || {}
-		const entries	= data.entries || []
-		const key		= 0
+		const target = instance.data.entries?.[0]
+		assert.isOk(target?.id, 'expected a stored entry to update')
 
-		if (entries.length > 0) {
-			const changed_data = [Object.freeze({
-				action	: 'update',
-				id		: entries[key]?.id || null,
-				value	: {
-					value	: 88.88
-				}
-			})]
+		const stored_before	= await stored_entries(instance)
+		const new_value		= (Date.now() % 100000) + 0.25 // never the value already stored
 
-			await instance.change_value({
-				changed_data	: changed_data,
-				refresh		: false
-			})
-		}
+		const changed_data = [Object.freeze({
+			action	: 'update',
+			id		: target.id,
+			value	: {
+				value	: new_value
+			}
+		})]
+
+		const api_response = await instance.change_value({
+			changed_data	: changed_data,
+			refresh			: false
+		})
+		assert_saved(api_response, 'update')
+
+		// only the target changed: in the database and in the instance
+		const expected = stored_before.map(el => el.id===target.id ? {...el, value: new_value} : el)
+		assert.deepEqual(await stored_entries(instance), expected, 'stored entries after update')
+		assert.deepEqual(instance.data.entries, expected, 'instance entries after update')
 	});
 
 
 
 	it(`remove data via change_value (remove)`, async function() {
 
-		const data		= instance.data || {}
-		const entries	= data.entries || []
+		const target = instance.data.entries?.[0]
+		assert.isOk(target?.id, 'expected a stored entry to remove')
 
-		if (entries.length > 0) {
-			const changed_data = [Object.freeze({
-				action	: 'remove',
-				id		: entries[0]?.id || null,
-				value	: null
-			})]
+		const stored_before = await stored_entries(instance)
+		assert.isTrue(stored_before.some(el => el.id===target.id), 'the entry to remove is not stored')
 
-			await instance.change_value({
-				changed_data	: changed_data,
-				refresh			: true,
-				remove_dialog 	: () => true
-			})
-		}
+		const changed_data = [Object.freeze({
+			action	: 'remove',
+			id		: target.id,
+			value	: null
+		})]
+
+		const api_response = await instance.change_value({
+			changed_data	: changed_data,
+			refresh			: true,
+			remove_dialog	: () => true
+		})
+		assert_saved(api_response, 'remove')
+
+		// only the target is gone: in the database and in the instance
+		const expected = stored_before.filter(el => el.id!==target.id)
+		assert.deepEqual(await stored_entries(instance), expected, 'stored entries after remove')
+		assert.deepEqual(instance.data.entries || [], expected, 'instance entries after remove')
 	});
 
 

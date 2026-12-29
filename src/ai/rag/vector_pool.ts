@@ -20,7 +20,7 @@
 
 import type { SQL } from 'bun';
 import { observeStatement, type StatementLane } from '../../core/db/query_tap.ts';
-import { sqlStateOf } from '../../core/db/sql_state.ts';
+import { statementCeilingFired } from '../../core/db/sql_state.ts';
 import { DedaloError } from '../../core/errors/index.ts';
 
 /** The one statement method the store uses, on the pool or inside a transaction. */
@@ -48,9 +48,6 @@ export interface VectorPool extends VectorStatements {
 	readonly options: Record<string, unknown>;
 	end(): Promise<void>;
 }
-
-/** SQLSTATE query_canceled: a statement_timeout, or an operator's cancel. */
-const QUERY_CANCELED = '57014';
 
 /** FIFO slots with a bounded wait; the returned function frees the slot. */
 function makeSlots({ max, acquireTimeoutMs }: VectorPoolLimits): () => Promise<() => void> {
@@ -90,10 +87,9 @@ function poolExhausted(max: number, acquireTimeoutMs: number): DedaloError {
 	});
 }
 
-/** A cancel at or past the ceiling is the ceiling's; an earlier one is somebody's own and stays raw. */
+/** A cancel by the pool's ceiling is typed (the matrix pools' rule); somebody's own stays raw. */
 function typedCeiling(error: unknown, elapsedMs: number, ceilingMs: number): unknown {
-	const stopped = ceilingMs > 0 && elapsedMs >= ceilingMs && sqlStateOf(error) === QUERY_CANCELED;
-	if (!stopped) return error;
+	if (!statementCeilingFired(error, ceilingMs, elapsedMs)) return error;
 	return new DedaloError('db.statement_timeout', {
 		message: `vector store: a statement ran past DB_STATEMENT_TIMEOUT_MS=${ceilingMs}ms`,
 		coordinates: { pool: 'vector', statement_timeout_ms: ceilingMs },
