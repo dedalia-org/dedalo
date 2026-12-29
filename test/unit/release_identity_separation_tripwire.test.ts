@@ -78,7 +78,10 @@ const DATA_CONSUMERS: ReadonlyArray<{
 	},
 	{
 		module: 'src/core/area_maintenance/widgets/publication_hosts.ts',
+		// Functions since 2026-12-29: the one-machine install steps name the RUNNING release (the
+		// archive the operator downloads), an identity question asked by the setup half.
 		why: 'hands the publication host the data version as engineVersion',
+		functions: ['loadDefaultDeps', 'hostRow'],
 	},
 	{
 		module: 'src/core/publication_host/api_reconcile.ts',
@@ -204,6 +207,7 @@ const DISPLAY_SITES: readonly DisplaySite[] = [
 	},
 	{ module: 'src/core/update/status.ts', fn: 'consumerStatus', key: 'engine_version' },
 	{ module: 'src/core/archive/extract.ts', fn: 'extractArchive', key: 'engine_release' },
+	{ module: 'src/core/update/running_release_source.ts', fn: 'runningReleaseSource' },
 	{ module: 'src/core/install/probes.ts', fn: 'systemCheck', key: 'version' },
 	{ module: 'src/core/install/installer_identity.ts', fn: 'installerVersionLabel' },
 	{ module: 'src/core/install/host/stack/layout.ts', fn: 'imageVersionOf' },

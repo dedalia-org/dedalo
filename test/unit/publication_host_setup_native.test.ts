@@ -31,6 +31,7 @@
 
 import { afterAll, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
 	chmodSync,
 	cpSync,
@@ -54,10 +55,6 @@ import {
 } from '../../publication/host_agent/src/provision/pairing_package.ts';
 import { extractBundle } from '../../publication/host_agent/src/releases/ustar.ts';
 import {
-	publicationHostCommand,
-	UNITS_REFRESH_RECIPE,
-} from '../../src/config/units_refresh_command.ts';
-import {
 	createSetupActions,
 	draftRows,
 	FIRST_USE_NEXT,
@@ -75,13 +72,13 @@ import {
 	draftsPath,
 	type InstallSource,
 	instanceFromDomain,
+	type OneMachineInstall,
 	oneMachineDraftJson,
 	oneMachineInstall,
 	type PanelDraft,
 	proposeDraft,
 	readPanelDraft,
 	type StoredDraft,
-	shellWord,
 	standInDeclaration,
 	validateDraft,
 	validateDraftsFile,
@@ -93,6 +90,10 @@ import {
 	type KitBuildSeams,
 	removePanelKit,
 } from '../../src/core/publication_host/kit_build.ts';
+import {
+	type OneMachineStep,
+	shellWord,
+} from '../../src/core/publication_host/one_machine_steps.ts';
 import { FRAGMENT_KEYS } from '../../src/core/publication_host/pair_flow.ts';
 import { publicationHostFingerprint } from '../../src/core/publication_host/pairing.ts';
 import {
@@ -105,6 +106,7 @@ import { hostSecretDir } from '../../src/core/publication_host/secrets.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
 import { INSTALL_STAMP_PATH } from '../../src/core/update/install_stamp.ts';
 import { writePublicationManifest } from '../../src/core/update/publication_manifest.ts';
+import type { RunningReleaseSource } from '../../src/core/update/running_release_source.ts';
 import {
 	mintTestPki,
 	type TestPki,
@@ -617,80 +619,86 @@ const SOURCE: InstallSource = {
 	user: 'dedalo',
 	privateDir: '/opt/dedalo/private',
 };
-/** The block's last line for museum_org (RCX-078): the verb, from the release archive by "$URL"/"$SHA". */
-const VERB_LINE = publicationHostCommand('museum_org', '/root/museum_org.draft.json');
+const RELEASE_URL = 'https://beta7.dedalo.dev/dedalo/install/code/7.0.0/7.0.0-rc.1.zip';
+/** The running release, published by an official server (running_release_source_native owns the lookup). */
+const RELEASE: RunningReleaseSource = {
+	version: '7.0.0-rc.1',
+	dev: false,
+	archive: { url: RELEASE_URL, host: 'beta7.dedalo.dev', official: true },
+	checked: [{ host: 'beta7.dedalo.dev', outcome: 'published' }],
+};
+type OneMachineStepId = OneMachineStep['id'];
+/** One step's command. */
+function stepOf(install: OneMachineInstall, id: OneMachineStepId): string {
+	const step = install.steps?.find((candidate) => candidate.id === id);
+	if (step === undefined) throw new Error(`no step ${id}`);
+	return step.command;
+}
 /** The lines of the heredoc body (the draft as the shell writes it). */
-function heredocBody(command: string): string {
-	const lines = command.split('\n');
-	const start = lines.findIndex((line) => line.endsWith(`<<'${DRAFT_HEREDOC_END}'`));
-	const end = lines.indexOf(DRAFT_HEREDOC_END);
-	expect(start).toBeGreaterThan(-1);
-	expect(end).toBeGreaterThan(start);
-	return `${lines.slice(start + 1, end).join('\n')}\n`;
+function heredocBody(install: OneMachineInstall): string {
+	const lines = stepOf(install, 'save_draft').split('\n');
+	expect(lines[0]).toEndWith(`<<'${DRAFT_HEREDOC_END}'`);
+	expect(lines.slice(-2)).toEqual([DRAFT_HEREDOC_END, '']);
+	return `${lines.slice(1, -2).join('\n')}\n`;
 }
-/** The block's lines OUTSIDE the heredoc that are not comments: what the shell runs. */
-function runLines(command: string): string[] {
-	const lines = command.trimEnd().split('\n');
-	const end = lines.indexOf(DRAFT_HEREDOC_END);
-	return lines.slice(end + 1).filter((line) => !line.startsWith('#'));
-}
+const INSTALL_LINE =
+	'sh /root/dedalo-install.sh --release /root/7.0.0-rc.1.zip --release-sha256 "$(cut -c1-64 /root/7.0.0-rc.1.zip.sha256)" -- --publication-host museum_org --draft /root/museum_org.draft.json';
 
-describe('the one-machine install: ONE block, run here as root (§1.1, RCX-078)', () => {
-	// C7 campaign 2026-11-30 (S1 F1): whatever a paste carries after the install line is waiting
-	// in the terminal when install.sh asks "Continue? [y/N]". The block leaves nothing there: the
-	// command that asks is its LAST line, ended by ONE newline.
-	test('the block ends with the --publication-host verb line and exactly one newline — in every shape of it', () => {
-		const shapes = [
-			oneMachineInstall('museum_org', unixDraft(), SOURCE),
-			oneMachineInstall('another_name', unixDraft(), SOURCE),
-			oneMachineInstall('museum_org', unixDraft(), { ...SOURCE, user: null }),
-		];
-		for (const { command } of shapes) {
-			expect(command.endsWith('\n')).toBe(true);
-			expect(command.endsWith('\n\n')).toBe(false);
-			const lines = command.slice(0, -1).split('\n');
-			expect(lines.at(-1)).toStartWith(
-				'sudo sh install.sh --release "$URL" --release-sha256 "$SHA" -- --publication-host museum_org --draft /root/museum_org.draft.json',
-			);
-			expect(lines.filter((line) => line.trim() === '')).toEqual([]);
+describe('the one-machine install: five steps, each one command (§1.1, RCX-078, owner 2026-12-29)', () => {
+	test('the steps, in order, every value filled in: nothing for the operator to type or find', () => {
+		const install = oneMachineInstall('museum_org', unixDraft(), SOURCE, RELEASE);
+		expect(Object.keys(install).sort()).toEqual(['draft_file', 'release', 'steps', 'work_missing']);
+		expect(install.draft_file).toBe('/root/museum_org.draft.json');
+		expect(install.work_missing).toBeNull();
+		expect(install.steps?.map((step) => step.id)).toEqual([
+			'become_root',
+			'save_draft',
+			'download',
+			'check',
+			'install',
+		]);
+		expect(stepOf(install, 'become_root')).toBe('sudo -i');
+		expect(stepOf(install, 'save_draft')).toBe(
+			`(umask 077 && rm -f /root/museum_org.draft.json && cat > /root/museum_org.draft.json) <<'${DRAFT_HEREDOC_END}'\n${oneMachineDraftJson(unixDraft(), SOURCE)}${DRAFT_HEREDOC_END}\n`,
+		);
+		expect(stepOf(install, 'download')).toBe(
+			`cd /root && curl -fO --proto =https ${RELEASE_URL} && curl -fO --proto =https ${RELEASE_URL}.sha256`,
+		);
+		expect(stepOf(install, 'check')).toBe(
+			'cd /root && rm -f /root/dedalo-install.sh && LC_ALL=C sha256sum -c 7.0.0-rc.1.zip.sha256 && unzip -p 7.0.0-rc.1.zip dedalo_code/install.sh > /root/dedalo-install.sh.part && mv /root/dedalo-install.sh.part /root/dedalo-install.sh',
+		);
+		expect(stepOf(install, 'install')).toBe(INSTALL_LINE);
+	});
+
+	test('no step runs this server’s tree, carries a digest of the engine, a comment, or a variable another step sets', () => {
+		for (const name of ['museum_org', 'museum_www']) {
+			const install = oneMachineInstall(name, unixDraft(), SOURCE, RELEASE);
+			for (const step of install.steps ?? []) {
+				const parsed = spawnSync('sh', ['-n'], { input: step.command, encoding: 'utf8' });
+				expect(parsed.status, `${step.id}: ${parsed.stderr}`).toBe(0);
+				expect(step.command).not.toMatch(/^\s*#|\s#\s/m);
+				expect(step.command).not.toMatch(/\$\{?[A-Za-z_]/);
+				expect(step.command).not.toMatch(/[0-9a-f]{64}/);
+				if (step.id === 'save_draft') continue; // the draft names the tree: data, never run
+				expect(step.command).not.toContain(SOURCE.root);
+				expect(step.command.split('\n')).toHaveLength(1); // nothing waits in the terminal
+			}
 		}
 	});
 
-	test('the block: the draft as a root-only file, then the verb from the RELEASE ARCHIVE checked against its PUBLISHED sha — root runs nothing from this tree', () => {
-		const install = oneMachineInstall('museum_org', unixDraft(), SOURCE);
-		// the wire shape, exactly (WC-2026-11-25 addendum RCX-078): no tree, no pin of the engine's own
-		// no release identity either: the operator names it (release_identity_separation_tripwire)
-		expect(Object.keys(install).sort()).toEqual(['command', 'draft_file']);
-		expect(install).toMatchObject({ draft_file: '/root/museum_org.draft.json' });
-		const lines = install.command.trimEnd().split('\n');
-		expect(lines.at(-1)).toBe(VERB_LINE);
-		expect(lines).toContain(
-			`(umask 077 && rm -f /root/museum_org.draft.json && cat > /root/museum_org.draft.json) <<'${DRAFT_HEREDOC_END}'`,
-		);
-		// what the shell RUNS names neither this tree nor any sha256 the engine computed: the release
-		// is "$URL", the sha "$SHA" — the operator's, from the release's publication
-		const run = runLines(install.command);
-		expect(run).toEqual([VERB_LINE]);
-		expect(run.join('\n')).not.toContain('/opt/dedalo/master_dedalo');
-		expect(install.command).not.toMatch(/[0-9a-f]{64}/);
-		expect(install.command).not.toContain('--source');
-		// the release to fetch is the operator's: the block says where it, its URL and its sha come from
-		expect(lines).toContain(
-			'# 2. The agent, from the RELEASE ARCHIVE of the version this work system runs,',
-		);
-		expect(lines).toContain(`#    Set URL and SHA first: ${UNITS_REFRESH_RECIPE}`);
-		// the heredoc carries EXACTLY the panel draft plus this work system's own `work` block
-		expect(heredocBody(install.command)).toBe(oneMachineDraftJson(unixDraft(), SOURCE));
-		expect(install.command).not.toContain('--kit');
-		expect(install.command).not.toContain('--pair-name'); // name = instance: init's default
-		expect(install.command).not.toMatch(/^su /m);
-		// the whole block is valid sh (syntax only: nothing runs)
-		const parsed = spawnSync('sh', ['-n'], { input: install.command, encoding: 'utf8' });
-		expect(parsed.status, parsed.stderr).toBe(0);
+	test('no server publishes the running version: no steps at all, and what each server said', () => {
+		const release: RunningReleaseSource = {
+			...RELEASE,
+			archive: null,
+			checked: [{ host: 'master7.dedalo.dev', outcome: 'not_published' }],
+		};
+		const install = oneMachineInstall('museum_org', unixDraft(), SOURCE, release);
+		expect(install.steps).toBeNull();
+		expect(install.release).toEqual(release);
 	});
 
 	test("the draft names THIS work system (work block) and the agent's own parser accepts it; a nameless uid gets none", () => {
-		const body = heredocBody(oneMachineInstall('museum_org', unixDraft(), SOURCE).command);
+		const body = heredocBody(oneMachineInstall('museum_org', unixDraft(), SOURCE, RELEASE));
 		const parsed = parseDraft(JSON.parse(body), 'the block');
 		expect(parsed.work).toEqual({
 			checkout: '/opt/dedalo/master_dedalo',
@@ -701,137 +709,129 @@ describe('the one-machine install: ONE block, run here as root (§1.1, RCX-078)'
 		// everything else is the panel draft, byte for byte
 		const { work: _work, ...rest } = JSON.parse(body) as Record<string, unknown>;
 		expect(`${JSON.stringify(rest, null, 2)}\n`).toBe(draftJson(unixDraft()));
-		const nameless = heredocBody(
-			oneMachineInstall('museum_org', unixDraft(), { ...SOURCE, user: null }).command,
+		const nameless = oneMachineInstall(
+			'museum_org',
+			unixDraft(),
+			{ ...SOURCE, user: null },
+			RELEASE,
 		);
-		expect(nameless).toBe(draftJson(unixDraft()));
+		expect(heredocBody(nameless)).toBe(draftJson(unixDraft()));
+		expect(nameless.work_missing).toContain('uid with no name');
 		// the kit (two machines) never carries it
 		expect(draftJson(unixDraft())).not.toContain('"work"');
 	});
 
-	test("a value outside init's grammar leaves the work block out (init would refuse the whole draft), says why, and never breaks the comment", () => {
+	test("a value outside init's grammar leaves the work block out (init would refuse the whole draft) and says why, outside every command", () => {
 		for (const over of [
 			{ root: '/srv/dédalo/master_dedalo' },
 			{ root: '/srv/my dedalo' },
+			{ root: "/srv/it's" },
 			{ user: 'john.doe' },
 			{ privateDir: '/srv/../private' },
 			{ privateDir: '/srv/x\nrm -rf /' },
 		]) {
-			const install = oneMachineInstall('museum_org', unixDraft(), { ...SOURCE, ...over });
-			const body = heredocBody(install.command);
+			const install = oneMachineInstall('museum_org', unixDraft(), { ...SOURCE, ...over }, RELEASE);
+			const body = heredocBody(install);
 			expect(body, JSON.stringify(over)).toBe(draftJson(unixDraft()));
-			expect(install.command).toContain('# The draft names no work system (');
-			// the agent's own parser accepts the draft the block writes
+			expect(install.work_missing, JSON.stringify(over)).toBeString();
 			expect(() => parseDraft(JSON.parse(body), 'the block')).not.toThrow();
-			const parsed = spawnSync('sh', ['-n'], { input: install.command, encoding: 'utf8' });
-			expect(parsed.status, parsed.stderr).toBe(0);
-			expect(install.command.split('\n').some((line) => line.startsWith('rm -rf'))).toBe(false);
-			expect(runLines(install.command), JSON.stringify(over)).toEqual([VERB_LINE]);
+			expect(stepOf(install, 'install')).toBe(INSTALL_LINE);
 		}
-		// a valid source: the block is in, and init's parser accepts it
-		const valid = oneMachineInstall('museum_org', unixDraft(), SOURCE).command;
-		expect(() => parseDraft(JSON.parse(heredocBody(valid)), 'b')).not.toThrow();
-		expect(valid).not.toContain('names no work system');
 	});
 
-	test('a registry name that is not the instance pairs under that name (--pair-name, a verb flag); a TLS draft has no block', () => {
-		const install = oneMachineInstall('museum_www', unixDraft(), SOURCE);
-		expect(install.command.trimEnd().split('\n').at(-1)).toBe(
-			publicationHostCommand('museum_org', '/root/museum_org.draft.json', 'museum_www'),
+	test('a registry name that is not the instance pairs under that name (--pair-name, a verb flag); a TLS draft has no steps', () => {
+		const install = oneMachineInstall('museum_www', unixDraft(), SOURCE, RELEASE);
+		expect(stepOf(install, 'install')).toBe(`${INSTALL_LINE} --pair-name museum_www`);
+		expect(() => oneMachineInstall('museum_org', v2Draft(), SOURCE, RELEASE)).toThrow(
+			/two machines/,
 		);
-		expect(install.command).toContain(
-			'--draft /root/museum_org.draft.json --pair-name museum_www  # ',
-		);
-		expect(() => oneMachineInstall('museum_org', v2Draft(), SOURCE)).toThrow(/two machines/);
 	});
 
-	test('shell words: an odd path reaches the shell unchanged, and an odd tree never reaches a line the shell runs', () => {
-		const odd = [
+	test('shell words: an odd value reaches the shell unchanged', () => {
+		for (const value of [
 			"/srv/dédalo tree/it's",
 			'/opt/$HOME/`id`/x',
 			'/a b/"c"/d;rm -rf /',
 			'/plain/path-1.2_x',
-		];
-		for (const value of odd) {
+		]) {
 			const echoed = spawnSync('sh', ['-c', `printf %s ${shellWord(value)}`], { encoding: 'utf8' });
 			expect(echoed.stdout, value).toBe(value);
 		}
 		expect(shellWord('/opt/dedalo/master_dedalo')).toBe('/opt/dedalo/master_dedalo'); // bare when safe
-		for (const value of odd) {
-			const install = oneMachineInstall('museum_org', unixDraft(), {
-				...SOURCE,
-				root: value,
-				bun: value,
-			});
-			expect(spawnSync('sh', ['-n'], { input: install.command }).status).toBe(0);
-			expect(runLines(install.command)).toEqual([VERB_LINE]);
-		}
-	});
-
-	test('RUN, step 1 writes the exact draft 0600, replacing a wider file (the block itself, in a scratch dir)', () => {
-		const dir = mkdtempSync(join(scratch, 'one_machine_'));
-		const target = join(dir, 'museum_org.draft.json');
-		writeFileSync(target, 'stale\n', { mode: 0o666 });
-		chmodSync(target, 0o666);
-		const install = oneMachineInstall('museum_org', unixDraft(), SOURCE);
-		const lines = install.command.split('\n');
-		const stepOne = lines
-			.slice(0, lines.indexOf(DRAFT_HEREDOC_END) + 1)
-			.join('\n')
-			.replaceAll(install.draft_file, target);
-		const ran = spawnSync('sh', ['-c', stepOne], { encoding: 'utf8' });
-		expect(ran.status, ran.stderr).toBe(0);
-		expect(readFileSync(target, 'utf8')).toBe(oneMachineDraftJson(unixDraft(), SOURCE));
-		expect(statSync(target).mode & 0o777).toBe(0o600); // install.sh refuses group/other write
 	});
 
 	/**
-	 * RCX-078: the WHOLE block run in a scratch dir, `sudo` a stand-in on PATH that records the
-	 * argv the root installer would get. What the operator set as URL/SHA arrives verbatim; unset,
-	 * the two values arrive EMPTY — which the bootstrap refuses (install_bootstrap_sh.test.ts
-	 * "an empty --release…"), never read as "no release".
+	 * THE STEPS RUN, in a scratch /root: `curl` a stand-in that serves a release archive built
+	 * here, everything else the host's own (`sha256sum` through shasum where there is none). The
+	 * archive's install.sh records its argv: what the operator's root shell would start.
 	 */
-	function runBlock(env: Record<string, string>) {
-		const dir = mkdtempSync(join(scratch, 'block_run_'));
-		const record = join(dir, 'sudo_argv');
+	function runSteps(digestOf: (archive: Buffer) => string) {
+		const root = mkdtempSync(join(scratch, 'steps_root_'));
+		const bin = mkdtempSync(join(scratch, 'steps_bin_'));
+		const served = mkdtempSync(join(scratch, 'steps_served_'));
+		const record = join(root, 'argv');
+		mkdirSync(join(served, 'dedalo_code'));
 		writeFileSync(
-			join(dir, 'sudo'),
-			`#!/bin/sh\nfor a in "$@"; do printf '[%s]\\n' "$a"; done > '${record}'\n`,
-			{
-				mode: 0o755,
-			},
+			join(served, 'dedalo_code', 'install.sh'),
+			`for a in "$@"; do printf '[%s]\\n' "$a"; done > '${record}'\n`,
 		);
-		const install = oneMachineInstall('museum_org', unixDraft(), SOURCE);
-		const block = install.command.replaceAll(install.draft_file, join(dir, 'draft.json'));
-		const ran = spawnSync('sh', ['-c', block], {
-			encoding: 'utf8',
-			env: { PATH: `${dir}:/usr/bin:/bin`, ...env },
-		});
-		expect(ran.status, ran.stderr).toBe(0);
-		return readFileSync(record, 'utf8').trimEnd().split('\n');
+		const name = '7.0.0-rc.1.zip';
+		expect(spawnSync('zip', ['-qr', name, 'dedalo_code'], { cwd: served }).status).toBe(0);
+		const digest = digestOf(readFileSync(join(served, name)));
+		writeFileSync(join(served, `${name}.sha256`), `${digest}  ${name}\n`);
+		const script = (file: string, body: string) =>
+			writeFileSync(join(bin, file), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+		script('curl', `for last; do :; done\ncp '${served}/'"\${last##*/}" .`);
+		if (Bun.which('sha256sum') === null) script('sha256sum', 'exec shasum -a 256 "$@"');
+		const install = oneMachineInstall('museum_org', unixDraft(), SOURCE, RELEASE);
+		const run = (id: OneMachineStepId) =>
+			spawnSync('sh', ['-c', stepOf(install, id).replaceAll('/root', root)], {
+				encoding: 'utf8',
+				env: { PATH: `${bin}:${process.env.PATH}` },
+			});
+		return { root, bin, record, digest, run };
 	}
+	const sha256 = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 
-	test('RUN, the whole block: the operator’s URL and SHA reach the root installer verbatim; unset, they arrive empty (refused there)', () => {
-		const sha = 'c0'.repeat(32);
-		const url = 'https://master7.dedalo.dev/dedalo/install/code/7.0.0/7.0.0-rc.1.zip';
-		const argv = runBlock({ URL: url, SHA: sha });
-		expect(argv.slice(0, 7)).toEqual([
-			'[sh]',
-			'[install.sh]',
+	test('RUN: the draft is written 0600 over a wider file, the archive checked, its own install.sh started with the published digest', () => {
+		const { root, record, digest, run } = runSteps(sha256);
+		const target = join(root, 'museum_org.draft.json');
+		writeFileSync(target, 'stale\n');
+		chmodSync(target, 0o666);
+		for (const id of ['save_draft', 'download', 'check', 'install'] as const) {
+			const ran = run(id); // each in a shell of its own: no step needs another's variables
+			expect(ran.status, `${id}: ${ran.stderr}`).toBe(0);
+			if (id === 'check') expect(ran.stdout.trim()).toBe('7.0.0-rc.1.zip: OK');
+		}
+		expect(readFileSync(target, 'utf8')).toBe(
+			oneMachineDraftJson(unixDraft(), SOURCE).replaceAll('/root', root),
+		);
+		expect(statSync(target).mode & 0o777).toBe(0o600); // install.sh refuses group/other write
+		expect(readFileSync(record, 'utf8').trimEnd().split('\n')).toEqual([
 			'[--release]',
-			`[${url}]`,
+			`[${root}/7.0.0-rc.1.zip]`,
 			'[--release-sha256]',
-			`[${sha}]`,
+			`[${digest}]`,
 			'[--]',
-		]);
-		expect(argv.slice(7)).toEqual([
 			'[--publication-host]',
 			'[museum_org]',
 			'[--draft]',
-			expect.stringMatching(/draft\.json\]$/),
+			`[${target}]`,
 		]);
-		const unset = runBlock({});
-		expect(unset.slice(2, 6)).toEqual(['[--release]', '[]', '[--release-sha256]', '[]']);
+	});
+
+	test('RUN: no whole installer, none at all — a wrong digest or a missing unzip also removes an earlier one, and Install then fails', () => {
+		const bad = runSteps(() => 'c0'.repeat(32));
+		const noUnzip = runSteps(sha256);
+		writeFileSync(join(noUnzip.bin, 'unzip'), '#!/bin/sh\nexit 127\n', { mode: 0o755 });
+		for (const { root, record, run } of [bad, noUnzip]) {
+			writeFileSync(join(root, 'dedalo-install.sh'), 'exit 0\n');
+			expect(run('download').status).toBe(0);
+			expect(run('check').status).not.toBe(0);
+			expect(existsSync(join(root, 'dedalo-install.sh'))).toBe(false);
+			expect(run('install').status).not.toBe(0);
+			expect(existsSync(record)).toBe(false);
+		}
 	});
 });
 
@@ -854,6 +854,8 @@ async function harness(over: Partial<SetupDeps> = {}): Promise<Harness> {
 		engineMediaRoot: () => '/srv/dedalo/media',
 		// hermetic: the names come from a BUILT situation in publication_host_databases_native
 		publicationDatabases: async () => ({ databases: [], invalid: [] }),
+		// hermetic: no code server is asked
+		runningRelease: async () => RELEASE,
 		audit: async (_principal, what, data) => {
 			audits.push({ what, ...data });
 		},
@@ -956,7 +958,10 @@ describe('the actions: root only, the store, the panel rows', () => {
 	});
 
 	test('P2-22 an unreadable host registry: every draft is unknown — never awaiting, no install advice', async () => {
-		const h = await harness({ installSource: async () => SOURCE });
+		const h = await harness({
+			installSource: async () => SOURCE,
+			runningRelease: async () => RELEASE,
+		});
 		await h.actions.save_draft({ name: 'museum_org', draft: unixDraft() }, ROOT);
 		// The floor: with the registry readable, the same draft IS awaiting with its block.
 		const readable = await draftRows(h.deps, loadRegistry());
@@ -1008,11 +1013,11 @@ describe('the actions: root only, the store, the panel rows', () => {
 		expect((two.data as { draft: PanelDraft }).draft.listen.kind).toBe('tls');
 	});
 
-	test('save_draft steers by topology: one machine → the install block (no kit); two → the kit', async () => {
+	test('save_draft steers by topology: one machine → the install steps (no kit); two → the kit', async () => {
 		const h = await harness();
 		const one = await h.actions.save_draft({ name: 'museum_org', draft: unixDraft() }, ROOT);
 		expect(one.msg).toBe(savedDraftSentence('museum_org', 'unix'));
-		expect(one.msg).toContain('install block');
+		expect(one.msg).toContain('install steps');
 		expect(one.msg).not.toContain('Build its kit');
 		const two = await h.actions.save_draft(
 			{
@@ -1057,10 +1062,12 @@ describe('the actions: root only, the store, the panel rows', () => {
 		const one = rows.drafts?.find((row) => row.name === 'museum_org');
 		const two = rows.drafts?.find((row) => row.name === 'archive_org');
 		expect(one?.install).toEqual(
-			oneMachineInstall('museum_org', unixDraft(), {
-				...SOURCE,
-				privateDir: '/opt/dedalo/private_2',
-			}),
+			oneMachineInstall(
+				'museum_org',
+				unixDraft(),
+				{ ...SOURCE, privateDir: '/opt/dedalo/private_2' },
+				RELEASE,
+			),
 		);
 		expect(two?.install).toBeNull();
 		expect(reads).toBe(1);

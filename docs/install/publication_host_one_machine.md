@@ -3,8 +3,8 @@
 > See also: [How it fits together](publication_host_concepts.md) · [Two machines](publication_host_two_machines.md) · [Guided install reference](publication_host_init.md) · [Troubleshooting](publication_host_troubleshooting.md)
 
 The common case: the work system and the public website run on the same server under two
-hostnames, here `dedalo.museum.org` and `www.museum.org`. You copy one block from the work
-system's panel, run it as root, answer a few questions, and open the public URLs. Every name
+hostnames, here `dedalo.museum.org` and `www.museum.org`. You copy five commands from the work
+system's panel, run them as root, answer a few questions, and open the public URLs. Every name
 below comes from the [example site](publication_host_concepts.md#who-owns-and-runs-what);
 the panel fills in your own.
 
@@ -41,7 +41,7 @@ work system usually has them; init names any that is missing.
 `mariadb-server` here and say so to init:
 [`host.mariadb`](publication_host_troubleshooting.md#init-host-mariadb) gives the flag.
 
-## 1. Copy the block from the panel
+## 1. Open the steps in the panel
 
 As the Dédalo root user, open **Maintenance**, select the **Publication** node of the map and
 open its **Publication hosts** panel (in the list view: the **Publication** group). Under
@@ -50,43 +50,54 @@ Type the site's domain, keep **On this server (another vhost)**, choose the APIs
 the default; v1 and v2 only for a website built for Dédalo v6 that still calls v1), then
 **Propose** and **Save draft**. The panel fills in every name, the web server this Dédalo runs
 behind, the databases it publishes to and the socket group; [New publication host](publication_host_operations.md#new-publication-host)
-describes each field. Under the draft, **Install on this server** shows one block: **Copy** it.
+describes each field. Under the draft, **Install on this server** shows five
+numbered steps. Each has one command and its own **Copy**, and every value in it is already filled in.
 
-## 2. Run it, as root {#run-it}
+## 2. Run the steps, as root {#run-it}
 
-The block does two things. It writes the draft to `/root/museum_org.draft.json`, a file only
-root can write. Then, on its last line, it runs the installer's `--publication-host` command:
+Open a terminal on this server and run the five commands in order. Each one is complete, so
+closing the terminal between two of them loses nothing, as long as you are root again.
 
-```bash
-# publication host (= the work host), as root — set URL and SHA first (below)
-sudo sh install.sh --release "$URL" --release-sha256 "$SHA" -- --publication-host museum_org --draft /root/museum_org.draft.json
-```
+| Step | What it does | What you see |
+| --- | --- | --- |
+| **Become root** | opens a root shell; the other steps are typed in it | a root prompt |
+| **Save the configuration** | writes the draft to `/root/museum_org.draft.json`, a file only root can write | nothing |
+| **Download Dédalo** | downloads to `/root` the release archive of the version this Dédalo runs, and its `.sha256` file | two progress lines |
+| **Check the download** | compares the archive with its sha256, then takes `install.sh` out of it as `/root/dedalo-install.sh` | the archive's name followed by `OK` |
+| **Install** | runs the installer's `--publication-host` command on that archive | the questions of the [next section](#3-answer-the-questions) |
 
-`install.sh` is a copy you downloaded, never the one inside the instance folder. Root runs
-nothing from the work system's own checkout: the account that runs Dédalo can write it, and
+If **Check the download** does not print `OK`, stop and repeat the download. If it prints `OK` and
+then that `unzip` was not found, install the `unzip` package and repeat this step. In both cases
+there is no `/root/dedalo-install.sh`, so **Install** cannot run. You can delete the archive from `/root` once the host is paired.
+
+**Which server the download comes from.** The panel asks the code servers this Dédalo is
+configured to update from
+([`CODE_SERVERS`](../administration/configuration/config.md#defining-server-code-provider)), in
+their order, and uses the first one that publishes the running version. When that server is not
+an official Dédalo one, the step names it: continue only if it belongs to your institution. When
+no server publishes the version, the panel shows no steps, and says which version it looked for
+and what each server answered. Add a server that has it (a
+prerelease is published on `beta7.dedalo.dev`, which the installer does not configure), or use
+[the kit](publication_host_operations.md#new-publication-host), which the panel builds itself. A
+developer build is replaced on the server at every build, so its download can be newer than the
+code you run; the step says so.
+
+**Why the installer is not the one in Dédalo's folder.** Root runs nothing from the work
+system's own checkout: the account that runs Dédalo can write it, and
 [whoever can write the source can become root](publication_host_init.md). The publication
-host's code comes from the **release archive** of the version this Dédalo runs, checked
-against the sha256 that release was **published** with. The block does not name that version:
-the release, its archive and its sha256 are yours to take from the release listing, never
-filled in by the engine. In the same root shell, set the two values before you paste the block:
-
-```bash
-# publication host (= the work host), as root
-URL=https://master7.dedalo.dev/dedalo/install/code/<X.Y.Z>/<release>.zip
-SHA=$(curl -fsSL --proto =https "$URL.sha256" | cut -c1-64)
-```
-
-Compare `SHA` with the release listing on GitHub before you go on. The panel never fills in
-either value: everything it could take them from belongs to the account that runs Dédalo.
-A draft whose name is not its instance adds `--pair-name <name>` to the last line, so the
+host's code, and the `install.sh` that installs it, come from the release archive, checked
+against the sha256 published beside it. That check proves the download is complete and
+unchanged, not that the server is the right one, because both come from the same server: read the
+address in the step before you run it.
+A draft whose name is not its instance adds `--pair-name <name>` to the last command, so the
 pairing lands under the name the panel shows.
 
 What happens then, in order:
 
 1. `install.sh` hashes the archive before anything reads it. A different sha256 is refused
-   (*the release archive has sha256 …, not …: refused (nothing was extracted)*). An unset
-   `SHA` is refused (*--release needs --release-sha256*), and so is an unset `URL` (*--release
-   was given empty (is URL set?)*). Nothing runs as root in any of these cases.
+   (*the release archive has sha256 …, not …: refused (nothing was extracted)*). A
+   missing `.sha256` file is refused too (*--release needs --release-sha256*). Nothing runs as
+   root in either case.
 2. It extracts the archive into a directory only root can write,
    `/var/lib/dedalo-install/release/<sha256>/`. The `--publication-host` command checks that it
    runs from there, and refuses any other tree before it runs anything (*--publication-host runs
@@ -95,7 +106,7 @@ What happens then, in order:
    server, which root records in `/var/lib/dedalo-install/publication-host/.release` (*the
    staged release … is OLDER than the one root last staged …*), so a wrong or stale archive
    cannot take the agent back. To go back on purpose,
-   add `--allow-downgrade` to the last line.
+   add `--allow-downgrade` to the last command.
 3. It installs the agent's production dependencies into that copy, with the arguments the kit
    build uses: the release's lock file decides every package, and no package script runs. This
    step reaches the npm registry once. Of the environment only the proxy variables

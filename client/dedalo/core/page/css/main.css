@@ -20985,6 +20985,41 @@ dd-modal .find_and_replace .options_container .check input[type="checkbox"]:chec
 .wrapper_widget.publication_hosts .new_publication_host > .new_host_title {
   margin: 0.5rem 0 0;
 }
+.wrapper_widget.publication_hosts .one_machine_install {
+  margin-top: 0.75rem;
+}
+.wrapper_widget.publication_hosts .one_machine_install .install_steps {
+  display: flex;
+  flex-direction: column;
+  gap: 1.1rem;
+  margin: 0.75rem 0 0;
+  padding: 0;
+}
+.wrapper_widget.publication_hosts .one_machine_install .install_step_title {
+  margin: 0;
+  font-size: 1em;
+  font-weight: 600;
+}
+.wrapper_widget.publication_hosts .one_machine_install .install_step_note,
+.wrapper_widget.publication_hosts .one_machine_install .install_warning {
+  margin: 0.2rem 0 0.4rem;
+}
+.wrapper_widget.publication_hosts .one_machine_install .install_step_command {
+  padding: 0.7rem 0.85rem;
+  font-family: Menlo, Monaco, Consolas, 'Courier New', monospace;
+  font-size: 0.8rem;
+  line-height: 1.45;
+  color: var(--fg_default);
+  word-break: break-word;
+  background-color: var(--bg_surface_alt);
+  border: 1px solid var(--border_default);
+  border-radius: 6px;
+  max-height: 14rem;
+  margin: 0 0 0.4rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .wrapper_widget.publication_hosts .api_lockstep {
   border: 1px solid var(--border_default);
   border-radius: 8px;

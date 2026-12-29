@@ -84,6 +84,7 @@ import { defaultHostRuntime } from '../../src/core/publication_host/runtime.ts';
 import type { SecretPresenceOutcome } from '../../src/core/publication_host/secrets.ts';
 import { agentResponseError } from '../../src/core/publication_host/wire.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
+import type { RunningReleaseSource } from '../../src/core/update/running_release_source.ts';
 import { useScratchPublicationHostsBase } from '../helpers/publication_host_fixtures.ts';
 
 const ROOT: Principal = { userId: -1, isGlobalAdmin: true, isDeveloper: true };
@@ -1837,6 +1838,16 @@ describe('New publication host on the panel: one machine first, then First use',
 		}),
 	];
 
+	const RELEASE: RunningReleaseSource = {
+		version: '7.0.0-rc.1',
+		dev: false,
+		archive: {
+			url: 'https://beta7.dedalo.dev/dedalo/install/code/7.0.0/7.0.0-rc.1.zip',
+			host: 'beta7.dedalo.dev',
+			official: true,
+		},
+		checked: [{ host: 'beta7.dedalo.dev', outcome: 'published' }],
+	};
 	async function setupWith(sourceCalls: { n: number }): Promise<SetupDeps> {
 		const real = await loadDefaultSetupDeps();
 		return {
@@ -1847,10 +1858,14 @@ describe('New publication host on the panel: one machine first, then First use',
 				sourceCalls.n += 1;
 				return { ...SOURCE };
 			},
+			runningRelease: async () => {
+				sourceCalls.n += 1;
+				return structuredClone(RELEASE);
+			},
 		};
 	}
 
-	test("root's awaiting ONE-MACHINE draft carries the install block; a paired or two-machine draft none; a non-root admin sees no draft at all", async () => {
+	test("root's awaiting ONE-MACHINE draft carries the install steps; a paired or two-machine draft none; a non-root admin sees no draft at all", async () => {
 		// museum_www is paired (init paired it itself, over the socket): the registry holds it
 		const h = harness([
 			record('pub_a'),
@@ -1873,19 +1888,19 @@ describe('New publication host on the panel: one machine first, then First use',
 		expect(byName.museum_www).toMatchObject({ state: 'paired', paired_as: 'museum_www' });
 		expect(byName.archive_org).toMatchObject({ state: 'awaiting' });
 		const install = byName.museum_org?.install as Record<string, unknown>;
-		// RCX-078: the verb from the operator's release archive by "$URL"/"$SHA" — nothing of this tree
-		// run, no release identity read (release_identity_separation_tripwire)
+		// the five steps, complete: the running version and the server that publishes it (2026-12-29)
 		expect(install).toEqual({
 			draft_file: '/root/museum_org.draft.json',
-			command: expect.any(String),
+			release: RELEASE,
+			steps: ['become_root', 'save_draft', 'download', 'check', 'install'].map((id) => ({
+				id,
+				command: expect.any(String),
+			})),
+			work_missing: null,
 		});
-		expect(install.command).toEndWith(
-			'sudo sh install.sh --release "$URL" --release-sha256 "$SHA" -- --publication-host museum_org --draft /root/museum_org.draft.json  # `install.sh` is a copy you downloaded, never the one inside the instance folder.\n',
-		);
-		expect(install.command).not.toContain('--source');
 		expect(byName.museum_www?.install).toBeNull(); // paired: nothing to install
 		expect(byName.archive_org?.install).toBeNull(); // two machines: the kit + the package
-		expect(sourceCalls.n).toBe(1); // read once per panel load, not per draft
+		expect(sourceCalls.n).toBe(2); // each of the two reads once per panel load, not per draft
 
 		// a non-root admin: no drafts key, and nothing of the block in the payload
 		const admin = (await module.getValue?.({}, ADMIN))?.data as Record<string, unknown>;
@@ -1894,7 +1909,7 @@ describe('New publication host on the panel: one machine first, then First use',
 		const serialized = JSON.stringify(admin);
 		expect(serialized).not.toContain('install.sh');
 		expect(serialized).not.toContain(SOURCE.root);
-		expect(sourceCalls.n).toBe(1);
+		expect(sourceCalls.n).toBe(2);
 	});
 
 	test("FIRST USE is the widget's own actions in docs step 10 order — apply_rules, push_apis for that ONE host, probe_public — each root-only", async () => {

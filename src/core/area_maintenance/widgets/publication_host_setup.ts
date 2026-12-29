@@ -19,9 +19,9 @@
  *
  * ONE MACHINE FIRST (spec §1.1). The common case is the public website as another vhost of THIS
  * server: propose_draft proposes it by default, and root's draft row of an awaiting one-machine
- * draft carries `install` — the ONE block to run here as root (drafts.ts oneMachineInstall:
- * the draft as a root-only file, the agent's dependencies when the tree lacks them, install.sh
- * --source <this release tree>). provision init pairs such a host itself, during that install;
+ * draft carries `install` — the five steps to run here (drafts.ts oneMachineInstall,
+ * one_machine_steps.ts), the running version's archive looked up on the configured code servers
+ * (running_release_source.ts). provision init pairs such a host itself, during that install;
  * the panel sees it as the draft's derived `paired` state. The kit stays available (it is the
  * two-machine path, and a one-machine operator may still prefer it). After a pairing the panel
  * offers FIRST USE (docs step 10): the client chains the widget's own apply_rules → push_apis
@@ -70,6 +70,7 @@ import { HOST_NAME, RegistryError, type RegistryFile } from '../../publication_h
 import { registryError } from '../../publication_host/wire.ts';
 import type { Principal } from '../../security/permissions.ts';
 import { requireDoorSuperuser } from '../../update/door_class.ts';
+import type { RunningReleaseSource } from '../../update/running_release_source.ts';
 import { refuseAction, type WidgetResponse } from './support.ts';
 
 /** The most base64 characters a package upload may carry (MAX_PACKAGE_BYTES = 1 MiB, + padding). */
@@ -183,6 +184,8 @@ export interface SetupDeps {
 	publicationDatabases(): Promise<{ databases: string[]; invalid: string[] }>;
 	/** This work system's release tree, pinned Bun, account and agent-dependency state (§1.1). */
 	installSource(): Promise<InstallSource>;
+	/** The running version's release archive on the configured code servers (asked over https). */
+	runningRelease(): Promise<RunningReleaseSource>;
 	oneMachineInstall: typeof import('../../publication_host/drafts.ts').oneMachineInstall;
 	buildKit(name: string, draft: PanelDraft): Promise<PanelKit>;
 	cachedKit(name: string, draft: PanelDraft): Promise<PanelKit | null>;
@@ -272,9 +275,6 @@ export async function loadDefaultSetupDeps(): Promise<SetupDeps> {
 			const { publicationTargetDatabases } = await import('../../../diffusion/api/info.ts');
 			return publicationTargetDatabases();
 		},
-		// No release identity here: this module is reached from the publication-hosts widget, a
-		// DATA-version consumer (release_identity_separation_tripwire). The block never names the
-		// release — the operator takes it, its URL and its sha from UNITS_REFRESH_RECIPE.
 		installSource: async () => {
 			// lazy:cold loaded when an operator opens the setup panel, never at boot
 			const { engineMediaFolders } = await import('../../publication_host/rules.ts');
@@ -289,6 +289,11 @@ export async function loadDefaultSetupDeps(): Promise<SetupDeps> {
 				entity: config.entity,
 				mediaFolders: engineMediaFolders(),
 			};
+		},
+		runningRelease: async () => {
+			// lazy:cold loaded when an operator opens the setup panel, never at boot
+			const { runningReleaseSource } = await import('../../update/running_release_source.ts');
+			return runningReleaseSource();
 		},
 		oneMachineInstall: drafts.oneMachineInstall,
 		buildKit: rootKitBuild(kits.buildPanelKit),
@@ -468,7 +473,7 @@ export interface DraftRow {
 	paired_as: string | null;
 	kit: Omit<PanelKit, 'file'> | null;
 	/**
-	 * An AWAITING ONE-MACHINE draft: the block to run on this server (drafts.ts
+	 * An AWAITING ONE-MACHINE draft: the steps to run on this server (drafts.ts
 	 * oneMachineInstall). null for a paired draft, a two-machine draft (the kit + the sealed
 	 * package), or when this server's install facts could not be read (logged; the kit stays).
 	 */
@@ -494,10 +499,13 @@ export async function draftRows(
 		console.error(`${TAG} drafts unusable: ${(error as Error).message}`);
 		return { state: 'drafts_invalid', drafts: null };
 	}
-	// read once per panel load, and only when a one-machine draft is listed
-	const source = file.drafts.some((stored) => stored.draft.listen.kind === 'unix')
-		? await installSourceOrNull(deps)
-		: null;
+	// read once per panel load, and only when a one-machine draft awaits its install: the
+	// release lookup asks the code servers
+	const awaits = (stored: StoredDraft): boolean =>
+		stored.draft.listen.kind === 'unix' &&
+		registry !== null &&
+		deps.pairedRecord(stored, registry) === null;
+	const source = file.drafts.some(awaits) ? await installFactsOrNull(deps) : null;
 	const rows = await Promise.all(
 		file.drafts.map(async (stored): Promise<DraftRow> => {
 			const paired = registry === null ? null : deps.pairedRecord(stored, registry);
@@ -517,31 +525,38 @@ export async function draftRows(
 	return { state: 'ok', drafts: rows };
 }
 
-/** This server's install facts, or null (logged: the rows then offer the kit alone). */
-async function installSourceOrNull(deps: SetupDeps): Promise<InstallSource | null> {
+/** What the steps are built from: this server's facts and the running release's archive. */
+interface InstallFacts {
+	source: InstallSource;
+	release: RunningReleaseSource;
+}
+
+/** The install facts, or null (logged: the rows then offer the kit alone). */
+async function installFactsOrNull(deps: SetupDeps): Promise<InstallFacts | null> {
 	try {
-		return await deps.installSource();
+		const [source, release] = await Promise.all([deps.installSource(), deps.runningRelease()]);
+		return { source, release };
 	} catch (error) {
-		console.error(`${TAG} install source unreadable: the one-machine block is not shown`, error);
+		console.error(`${TAG} install facts unreadable: the one-machine steps are not shown`, error);
 		return null;
 	}
 }
 
-/** The one-machine block of an awaiting socket draft; null otherwise (see DraftRow.install). */
+/** The one-machine steps of an awaiting socket draft; null otherwise (see DraftRow.install). */
 function rowInstall(
 	deps: SetupDeps,
 	stored: StoredDraft,
 	awaiting: boolean,
-	source: InstallSource | null,
+	facts: InstallFacts | null,
 ): OneMachineInstall | null {
-	if (!awaiting || source === null || stored.draft.listen.kind !== 'unix') return null;
-	return deps.oneMachineInstall(stored.name, stored.draft, source);
+	if (!awaiting || facts === null || stored.draft.listen.kind !== 'unix') return null;
+	return deps.oneMachineInstall(stored.name, stored.draft, facts.source, facts.release);
 }
 
 /** save_draft's sentence: what to do next, by topology (one machine never needs the kit). */
 export function savedDraftSentence(name: string, listen: PanelDraft['listen']['kind']): string {
 	if (listen === 'unix') {
-		return `OK. Draft '${name}' saved. Run the install block shown under it on this server, as root: the host pairs itself during the install (no kit, no package).`;
+		return `OK. Draft '${name}' saved. Run the install steps shown under it on this server, in order: the host pairs itself during the install (no kit, no package).`;
 	}
 	return `OK. Draft '${name}' saved. Build its kit, install the publication host from it, then pair the host with the sealed package.`;
 }

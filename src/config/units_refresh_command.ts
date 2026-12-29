@@ -115,20 +115,25 @@ export const REFRESH_UNITS_FLAG = '--refresh-units';
  */
 export const PUBLICATION_HOST_FLAG = '--publication-host';
 
+/** The bootstrap the one-machine steps take out of the CHECKED release archive (never the instance tree's). */
+export const ONE_MACHINE_INSTALLER = '/root/dedalo-install.sh';
+
 /**
- * The verb's command LINE, always with the rule (its trailing comment). `instance`, `draftFile`
- * and `pairName` reach the shell as given: the emitter passes words its own grammar already
- * proved plain (drafts.ts: the instance and registry-name patterns, `/root/<instance>.draft.json`).
+ * The verb's command LINE, the last of the panel's one-machine steps (publication_host/
+ * one_machine_steps.ts), typed in a ROOT shell: so no `sudo`, and no BOOTSTRAP_RULE — the
+ * bootstrap is named by its absolute path, a copy the step before took out of the archive it had
+ * just checked. `archive` is that archive's path; its sha256 is read from the file published
+ * beside it. Every value reaches the shell as given: the emitter passes words its own grammar
+ * proved plain (the instance and registry-name patterns, the release grammar).
  */
 export function publicationHostCommand(
 	instance: string,
 	draftFile: string,
+	archive: string,
 	pairName: string | null = null,
 ): string {
 	const pair = pairName === null ? '' : ` --pair-name ${pairName}`;
-	return bootstrapCommand(
-		`--release "$URL" --release-sha256 "$SHA" -- ${PUBLICATION_HOST_FLAG} ${instance} --draft ${draftFile}${pair}`,
-	);
+	return `sh ${ONE_MACHINE_INSTALLER} --release ${archive} --release-sha256 "$(cut -c1-64 ${archive}.sha256)" -- ${PUBLICATION_HOST_FLAG} ${instance} --draft ${draftFile}${pair}`;
 }
 
 /** The verb's arguments for one instance (`instance` as given — the `<i>` placeholder when the caller cannot tell it). */
@@ -142,7 +147,7 @@ export function unitsRefreshCommand(instance: string): string {
 }
 
 /** Where `$URL` and `$SHA` come from — said beside every offer of the verb (the bootstrap rule its last words). */
-export const UNITS_REFRESH_RECIPE = `URL is the release archive of the version this instance runs, from the official code server (https://master7.dedalo.dev/dedalo/install/code/<X.Y.Z>/<release>.zip); SHA=$(curl -fsSL --proto =https "$URL.sha256" | cut -c1-64), compared with the release listing on GitHub; ${BOOTSTRAP_RULE}`;
+export const UNITS_REFRESH_RECIPE = `URL is the release archive of the version this instance runs, from the code server it updates from (CODE_SERVERS in its private/.env: https://<code server>/dedalo/install/code/<X.Y.Z>/<release>.zip); SHA=$(curl -fsSL --proto =https "$URL.sha256" | cut -c1-64), compared with the release listing on GitHub; ${BOOTSTRAP_RULE}`;
 
 /** The verb and its recipe (the rule its last words), as one clause of a sentence. */
 export function unitsRefreshClause(instance: string): string {

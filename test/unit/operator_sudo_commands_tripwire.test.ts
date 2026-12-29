@@ -679,6 +679,8 @@ const ENROLLED: readonly string[] = [
 const EXEMPT: Readonly<Record<string, string>> = {
 	'src/core/publication_host/pair_flow.ts':
 		'the publication machine (another host): `sudo cat <credential>` of its own agent',
+	'src/core/publication_host/one_machine_steps.ts':
+		'names one sudo: `sudo -i`, the interactive root shell the panel’s other steps are typed in — judged with them by (d5) judgePublicationHostBlock',
 	'src/core/publication_host/pair_command.ts':
 		'`sudo -u <the account that runs Dédalo>` — the pair command, filled in: runs as that account, never root (the panel note, the unknown-host refusal and the re-pair log lines all print this one)',
 	'client/dedalo/core/area_maintenance/widgets/update_code/js/render_update_status.js':
@@ -1014,7 +1016,6 @@ const BOOTSTRAP_SPELLINGS: readonly string[] = [
 	'sudo sh install.sh --release "$URL" --release-sha256 "$SHA"',
 	// RCX-078: the one-machine publication-host verb, from the release archive by "$URL"/"$SHA"
 	'sudo sh install.sh --release "$URL" --release-sha256 "$SHA" -- --publication-host <instance> --draft /root/<instance>.draft.json',
-	'sudo sh install.sh --release "$URL" --release-sha256 "$SHA" -- --publication-host museum_org --draft /root/museum_org.draft.json',
 	'sudo sh install.sh for production',
 	'sudo sh install.sh …',
 	'sudo sh install.sh --route production --instance <i> --resume',
@@ -2483,12 +2484,6 @@ const DOOR_SITES: Readonly<Record<string, DoorSite['kind'] | { needle: string; r
 			'text',
 		'src/core/install/install_plan.ts › PUBLICATION_HOST_ALONE_SENTENCE › bootstrapMention#1':
 			'text',
-		'src/core/publication_host/drafts.ts › oneMachineInstall › publicationHostCommand#1': 'binding',
-		'src/core/publication_host/drafts.ts › oneMachineInstall › lines#1': {
-			needle: '--publication-host museum_org --draft /root/museum_org.draft.json',
-			reason:
-				'the one-machine block (RCX-078): its last line IS publicationHostCommand, joined into `command` — judged whole by (d5) judgePublicationHostBlock',
-		},
 		'src/core/install/host/production/refresh_units_verb.ts › refuseStage › bootstrapMention#1':
 			'text',
 		'src/core/install/host/production/runtime.ts › runRuntime › unitsRefreshClause#1': 'text',
@@ -2901,15 +2896,13 @@ async function judgeOutcome(root: string): Promise<string[]> {
 }
 
 /**
- * (d5) RCX-078: the one-machine publication-host block (drafts.ts oneMachineInstall) — its root
- * line is the --publication-host verb from the release archive by "$URL"/"$SHA", spelled EXACT,
- * the rule on that line; the work system's tree (an account-writable home here) is never in a
- * command root runs.
+ * (d5) RCX-078: the one-machine publication-host steps (drafts.ts oneMachineInstall) — one
+ * `sudo`, the interactive root shell the other steps are typed in (nothing is piped into it), and
+ * the --publication-host verb from the installer taken out of the checked archive, spelled EXACT;
+ * the work system's tree (an account-writable home here) is never in a command root runs.
  */
-const PUBLICATION_HOST_BLOCK: readonly string[] = [
-	'sudo sh install.sh --release "$URL" --release-sha256 "$SHA" -- --publication-host museum_org --draft /root/museum_org.draft.json',
-	'sudo sh install.sh --release "$URL" --release-sha256 "$SHA" -- --publication-host museum_org --draft /root/museum_org.draft.json --pair-name museum_www',
-];
+const PUBLICATION_HOST_VERB =
+	'sh /root/dedalo-install.sh --release /root/7.0.0.zip --release-sha256 "$(cut -c1-64 /root/7.0.0.zip.sha256)" -- --publication-host museum_org --draft /root/museum_org.draft.json';
 /**
  * The media control mode-change notes on an installer instance whose served copies are
  * behind (RCZ-029): the sentence each web server's line prints, for zzupd.
@@ -2946,23 +2939,30 @@ function judgePublicationHostBlock(): string[] {
 		media: { mode: 'shared', root: '/home/ded_x/media' },
 		v2: { unit: 'dedalo-publication-api-v2-museum_org', user: 'museum_org_v2' },
 	} as unknown as PanelDraft;
-	const blocks = [
-		oneMachineInstall('museum_org', draft, source).command,
-		oneMachineInstall('museum_www', draft, source).command,
-	];
-	const used = new Set<string>();
-	const found = blocks.flatMap((text, i) =>
-		docsOffences(`one-machine block ${i}`, text, used, false, PUBLICATION_HOST_BLOCK),
-	);
-	expect(found).toEqual([]);
-	for (const spelling of PUBLICATION_HOST_BLOCK)
-		expect([spelling, used.has(spelling)]).toEqual([spelling, true]);
-	for (const text of blocks) {
-		const verbLine = text.trimEnd().split('\n').at(-1) ?? '';
-		expect(holdsBootstrapRule(verbLine)).toBe(true);
-		expect(sudoCommandsIn(text)).toHaveLength(1); // the verb is the ONLY root command
+	const release = {
+		version: '7.0.0',
+		dev: false,
+		archive: { url: 'https://code.test/7.0.0.zip', host: 'code.test', official: false },
+		checked: [],
+	};
+	const stepsOf = (name: string) =>
+		oneMachineInstall(name, draft, source, release).steps?.map((step) => step.command) ?? [];
+	const lists = [stepsOf('museum_org'), stepsOf('museum_www')];
+	// the typed steps, judged as root's: no `sudo` of their own, and no offence
+	const typed = lists.flatMap((steps) => steps.slice(1));
+	expect(typed).toHaveLength(8);
+	expect(typed.flatMap((text, i) => docsOffences(`one-machine step ${i}`, text))).toEqual([]);
+	expect(lists.map((steps) => steps.at(-1))).toEqual([
+		PUBLICATION_HOST_VERB,
+		`${PUBLICATION_HOST_VERB} --pair-name museum_www`,
+	]);
+	for (const steps of lists) {
+		expect(steps[0]).toBe('sudo -i'); // the root shell, alone: nothing piped, nothing after it
+		expect(sudoCommandsIn(steps.slice(1).join('\n'))).toEqual([]);
+		// the draft (step 2) names the tree as data; no other step names it
+		for (const at of [0, 2, 3, 4]) expect(steps[at]).not.toContain('/home/ded_x');
 	}
-	return blocks;
+	return typed;
 }
 
 /** Every text the judging legs judge, each leg run afresh under `root` (leg i). */
@@ -3645,7 +3645,6 @@ describe('RCD-04: no operator sudo command runs a file of the instance dir as ro
 		expect([...seed].sort()).toEqual([
 			'bootstrapCommand',
 			'bootstrapMention',
-			'publicationHostCommand',
 			'routeInstallerCommand',
 			'unitsRefreshClause',
 			'unitsRefreshCommand',

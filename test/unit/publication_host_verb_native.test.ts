@@ -365,13 +365,14 @@ describe('twins and spellings', () => {
 		]);
 	});
 
-	test('the bootstrap line: the release by "$URL"/"$SHA" (never filled in by the engine), the rule as its comment', () => {
-		expect(publicationHostCommand('museum_org', '/root/museum_org.draft.json')).toBe(
-			'sudo sh install.sh --release "$URL" --release-sha256 "$SHA" -- --publication-host museum_org --draft /root/museum_org.draft.json  # `install.sh` is a copy you downloaded, never the one inside the instance folder.',
+	test('the verb line of the panel: the checked archive and its published digest by path, no sudo (a root shell)', () => {
+		const args = ['museum_org', '/root/museum_org.draft.json', '/root/7.0.0.zip'] as const;
+		expect(publicationHostCommand(...args)).toBe(
+			'sh /root/dedalo-install.sh --release /root/7.0.0.zip --release-sha256 "$(cut -c1-64 /root/7.0.0.zip.sha256)" -- --publication-host museum_org --draft /root/museum_org.draft.json',
 		);
-		expect(
-			publicationHostCommand('museum_org', '/root/museum_org.draft.json', 'museum_www'),
-		).toContain('--draft /root/museum_org.draft.json --pair-name museum_www  # ');
+		expect(publicationHostCommand(...args, 'museum_www')).toEndWith(
+			'--draft /root/museum_org.draft.json --pair-name museum_www',
+		);
 	});
 
 	test.if(process.getuid?.() !== 0)(

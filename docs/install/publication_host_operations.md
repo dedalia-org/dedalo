@@ -294,23 +294,23 @@ things and stay.
    one Dédalo uses, and asks for an account only where it cannot create one
    ([the database account of the public APIs](publication_host_one_machine.md#the-database-account-of-the-public-apis)).
 2. **Install.**
-    - **On this server.** Under the draft, **Install on this server** shows one block, with
-      **Copy**. Run it on this server, as root. It writes the draft to
-      `/root/<instance>.draft.json` (only root can write it, which `install.sh` requires); then
-      it runs the installer's `--publication-host <instance> --draft /root/<instance>.draft.json`
-      command from the RELEASE ARCHIVE of the version this Dédalo runs, checked against the
-      sha256 that release was published with: you set `URL` and `SHA` first, the panel never
-      fills them in, and root runs nothing from this server's own Dédalo tree
-      ([why, and what it refuses](publication_host_one_machine.md#run-it)). `--pair-name <name>`
+    - **On this server.** Under the draft, **Install on this server** shows five steps, each
+      with one command and its own **Copy**. Run them on this server, in order. They write the
+      draft to `/root/<instance>.draft.json` (only root can write it, which `install.sh`
+      requires), download the release archive of the version this Dédalo runs from the code
+      server it updates from, check it against its published sha256, and run the installer's
+      `--publication-host` command from it. The panel fills in every value; root runs nothing
+      from this server's own Dédalo tree
+      ([what each step does, and why](publication_host_one_machine.md#run-it)). `--pair-name <name>`
       is added when the draft's name is not its instance. The agent's `install.sh` shows the
       source's digest and asks before anything runs as root. No kit and no package: init pairs the host itself at the end. The draft
-      in the block carries a `work` block naming this work system as it knows itself: its
+      carries a `work` block naming this work system as it knows itself: its
       checkout, the account it runs as, its pinned Bun and its private directory. init pairs with
       it even when no `dedalo-ts` service runs it. A running `dedalo-ts` service always wins over
-      the block; a stopped or failed one yields to it. When a value is outside what init accepts
-      (a checkout path with a space or a non-ASCII letter, an account name with a dot), the block
-      leaves the `work` block out and says why in a comment, and init prints the pairing
-      command for you to complete. Until the host is paired, a re-run needs the same `--draft`, because the block
+      that block; a stopped or failed one yields to it. When a value is outside what init accepts
+      (a checkout path with a space or a non-ASCII letter, an account name with a dot), the draft
+      leaves it out, the panel says why above the steps, and init prints the pairing
+      command for you to complete. Until the host is paired, a re-run needs the same `--draft`, because that block
       lives only in the draft. The kit stays available, folded under **Or install from a kit**.
     - **On another server.** **Build kit**, then **Download kit**. The panel builds the
       [kit](publication_host_two_machines.md#the-kit) from the release the code updater installed and verified; a work system

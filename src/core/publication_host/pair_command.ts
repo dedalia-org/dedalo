@@ -15,7 +15,7 @@
 
 import { userInfo } from 'node:os';
 import { projectRoot } from '../../config/env.ts';
-import { shellWord } from './drafts.ts';
+import { shellWord } from './one_machine_steps.ts';
 
 /** The package script the operator runs (package.json `scripts`). */
 export const PAIR_SCRIPT_NAME = 'dedalo:pair-publication-host';

@@ -13,6 +13,22 @@ export const OFFICIAL_UPDATE_SERVER = Object.freeze({
 	code: 'x3a0B4Y020Eg9w',
 });
 
+/**
+ * The official v7 servers: the release one, and the one that publishes prereleases and developer
+ * builds. A release link on any other host is shown with that host named (one_machine_steps.ts):
+ * CODE_SERVERS is the service account's to write, and root downloads from the link.
+ */
+const OFFICIAL_UPDATE_HOSTS: ReadonlySet<string> = new Set([
+	'master7.dedalo.dev',
+	'beta7.dedalo.dev',
+]);
+
+/** Whether an https URL is on an official v7 update server. */
+export function isOfficialUpdateUrl(url: string): boolean {
+	const { protocol, host } = new URL(url);
+	return protocol === 'https:' && OFFICIAL_UPDATE_HOSTS.has(host);
+}
+
 /** Official hosts that serve no v7 update: the v6 master, and v7's first address (no alias). */
 const RETIRED_UPDATE_HOSTS: ReadonlySet<string> = new Set([
 	'master.dedalo.dev',

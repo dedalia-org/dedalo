@@ -116,6 +116,37 @@
 		}
 	}
 
+	// the one-machine install: numbered steps, one command and one Copy each
+	.one_machine_install {
+		margin-top: 0.75rem;
+
+		.install_steps {
+			display: flex;
+			flex-direction: column;
+			gap: 1.1rem;
+			margin: 0.75rem 0 0;
+			padding: 0;
+		}
+		.install_step_title {
+			margin: 0;
+			font-size: 1em;
+			font-weight: 600;
+		}
+		.install_step_note,
+		.install_warning {
+			margin: 0.2rem 0 0.4rem;
+		}
+		// the whole command stays readable: long lines wrap, the draft scrolls
+		.install_step_command {
+			.dd_console();
+			max-height: 14rem;
+			margin: 0 0 0.4rem;
+			overflow: auto;
+			white-space: pre-wrap;
+			overflow-wrap: anywhere;
+		}
+	}
+
 	// ---- Publication API lockstep (phase 4) ------------------------------
 	.api_lockstep {
 		.dd_surface();

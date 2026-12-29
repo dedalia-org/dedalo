@@ -47,6 +47,14 @@ Merged since the last release; these ship with the next one.
 
     Nothing is moved. A server that has a `private/media` folder goes on using it, and one with `MEDIA_PATH` set sees no change. If a `media` folder also exists beside `private`, the server log names both at start and says which one is used. When `DEDALO_PRIVATE_DIR` puts the private folder in another place, the default stays inside it. An older release does not know the new place: before going back to one, set `MEDIA_PATH`. See [`MEDIA_PATH`](./administration/configuration/config.md#defining-media-base-path).
 
+- **"Installing a publication host on the same server is now five numbered steps, each with one complete command to copy."**
+
+    **Maintenance → Publication hosts** showed one long block that mixed explanations, configuration and commands. You had to find the address of your Dédalo version and its checksum yourself.
+
+    The panel now shows five steps, each with its own **Copy**, and fills in every value: the version, its address on the code server this Dédalo updates from, and the file paths. The installer is taken from the checked download, so there is no folder to look for. If no configured code server has your version, the panel says so and shows what each server answered. See [Run the steps](./install/publication_host_one_machine.md#run-it).
+
+    Wire contract: `WC-2026-12-29-one-machine-install-steps`.
+
 #### Added
 
 - **When the export files belong to another installation, for example after renaming the database, the root user can fix it from Maintenance.**
@@ -95,7 +103,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-28-rdf-typed-resource-base-iri`.
 
-??? note "Wire contract — 6 entries"
+??? note "Wire contract — 7 entries"
 
     - `WC-2026-12-28-empty-ddo-map-reported`
     - `WC-2026-12-28-maintenance-tool-stores-widget`
@@ -103,6 +111,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-28-rdf-literal-joins-component-values`
     - `WC-2026-12-28-rdf-relation-list-service-filter`
     - `WC-2026-12-28-rdf-typed-resource-base-iri`
+    - `WC-2026-12-29-one-machine-install-steps`
 
 ## 7.0.0-rc.1 — 2026-12-27
 

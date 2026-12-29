@@ -26,7 +26,7 @@
  *
  *  - ONE MACHINE FIRST (spec §1.1): the topology question is asked by where
  *    the public website runs, THIS server (another vhost) being the default;
- *    an awaiting one-machine draft shows the server's install block as TEXT
+ *    an awaiting one-machine draft shows the server's install steps as TEXT
  *    (copyable) with the kit folded under it; a two-machine draft keeps the
  *    kit + package path unfolded;
  *  - FIRST USE (docs step 10): a paired draft offers one action that chains
@@ -103,18 +103,47 @@ const with_clipboard = async function (stub, fn) {
 	}
 };
 
-const INSTALL_COMMAND =
-	'# On THIS server, as root.\n(umask 077 && cat > /root/museum_org.draft.json) <<\'DEDALO_PUBLICATION_HOST_DRAFT\'\n{"instance": "<script>x</script>"}\nDEDALO_PUBLICATION_HOST_DRAFT\nsudo sh install.sh --release "$URL" --release-sha256 "$SHA" -- --publication-host museum_org --draft /root/museum_org.draft.json  # `install.sh` is a copy you downloaded, never the one inside the instance folder.\n';
+const INSTALL_STEPS = [
+	{ id: 'become_root', command: 'sudo -i' },
+	{
+		id: 'save_draft',
+		command:
+			"(umask 077 && cat > /root/museum_org.draft.json) <<'DEDALO_PUBLICATION_HOST_DRAFT'\n{\"instance\": \"<script>x</script>\"}\nDEDALO_PUBLICATION_HOST_DRAFT\n",
+	},
+	{ id: 'download', command: 'cd /root && curl -fO https://beta7.dedalo.dev/x/7.0.0-rc.1.zip' },
+	{ id: 'check', command: 'cd /root && sha256sum -c 7.0.0-rc.1.zip.sha256' },
+	{ id: 'install', command: 'sh /root/dedalo-install.sh -- --publication-host museum_org' },
+];
+const release_of = (overrides = {}) =>
+	Object.assign(
+		{
+			version: '7.0.0-rc.1',
+			dev: false,
+			archive: {
+				url: 'https://beta7.dedalo.dev/x/7.0.0-rc.1.zip',
+				host: 'beta7.dedalo.dev',
+				official: true,
+			},
+			checked: [{ host: 'beta7.dedalo.dev', outcome: 'published' }],
+		},
+		overrides,
+	);
+const install_of = (overrides = {}) =>
+	Object.assign(
+		{
+			draft_file: '/root/museum_org.draft.json',
+			release: release_of(),
+			steps: INSTALL_STEPS,
+			work_missing: null,
+		},
+		overrides,
+	);
 const one_machine_row = (overrides = {}) =>
 	draft_row(
 		Object.assign(
 			{
 				draft: ONE_MACHINE_DRAFT,
-				install: {
-					draft_file: '/root/museum_org.draft.json',
-					release: '7.0.0-rc.1',
-					command: INSTALL_COMMAND,
-				},
+				install: install_of(),
 			},
 			overrides,
 		),
@@ -691,19 +720,33 @@ describe('PUBLICATION HOST SETUP (New publication host)', function () {
 		);
 	});
 
-	it('an awaiting one-machine draft shows the install block as text (copyable), the kit folded; no package upload', async () => {
+	it('an awaiting one-machine draft shows the five steps as text, one Copy each, the kit folded; no package upload', async () => {
 		const self = build_widget(value([one_machine_row()]));
 		const content = await mount(self);
 		const card = content.querySelector('.publication_host_draft');
-		const pre = card.querySelector('.one_machine_install pre.one_machine_command');
-		assert.ok(pre, 'the block renders');
-		assert.strictEqual(pre.textContent, INSTALL_COMMAND, 'exactly the server text');
-		assert.isNull(pre.querySelector('script'), 'set as TEXT, never markup');
-		assert.strictEqual(
-			card.querySelector('.one_machine_install_note').textContent,
-			(window.get_label || {}).publication_hosts_install_here_note ||
-				'Run this block on this server, as root. The host pairs itself during the install: no kit and no package are needed. Once paired, this draft shows it.',
+		const steps = [...card.querySelectorAll('.one_machine_install ol.install_steps > li')];
+		assert.deepEqual(
+			steps.map((step) => step.querySelector('pre.install_step_command').textContent),
+			INSTALL_STEPS.map((step) => step.command),
+			'exactly the server commands, in order',
 		);
+		assert.deepEqual(
+			steps.map((step) => step.querySelector('.install_step_title').textContent.slice(0, 3)),
+			['1. ', '2. ', '3. ', '4. ', '5. '],
+			'the steps are numbered',
+		);
+		for (const step of steps) {
+			assert.isNull(step.querySelector('pre script'), 'set as TEXT, never markup');
+			assert.isNotEmpty(step.querySelector('.install_step_title').textContent);
+			assert.isNotEmpty(step.querySelector('.install_step_note').textContent);
+			assert.strictEqual(step.querySelectorAll('.button_copy_command').length, 1);
+		}
+		assert.include(
+			card.querySelector('.step_download .install_step_title').textContent,
+			'7.0.0-rc.1',
+			'the download names the version',
+		);
+		assert.isNull(card.querySelector('.install_warning'), 'an official release: no warning');
 		const fold = card.querySelector('details.kit_fold');
 		assert.ok(fold, 'the kit stays available, folded');
 		assert.isFalse(fold.open);
@@ -713,7 +756,7 @@ describe('PUBLICATION HOST SETUP (New publication host)', function () {
 		assert.ok(card.querySelector('.button_remove_draft'));
 		// copy, BOTH branches pinned to an outcome that can fail (a no-op button, a
 		// dropped listener or a throw before writeText would leave the selection empty
-		// AND the clipboard untouched): the clipboard takes exactly the block ...
+		// AND the clipboard untouched): the clipboard takes exactly that step's command ...
 		const written = [];
 		await with_clipboard(
 			{
@@ -723,12 +766,18 @@ describe('PUBLICATION HOST SETUP (New publication host)', function () {
 			},
 			async () => {
 				window.getSelection().removeAllRanges();
-				card.querySelector('.button_copy_command').click();
-				await settle();
+				for (const step of steps) {
+					step.querySelector('.button_copy_command').click();
+					await settle();
+				}
 			},
 		);
-		assert.deepEqual(written, [INSTALL_COMMAND], 'the clipboard received exactly the server text');
-		// ... and where the browser refuses it, the block is SELECTED for Ctrl+C.
+		assert.deepEqual(
+			written,
+			INSTALL_STEPS.map((step) => step.command),
+			'each Copy took its own command and nothing else',
+		);
+		// ... and where the browser refuses it, the command is SELECTED for Ctrl+C.
 		await with_clipboard(
 			{
 				writeText: async () => {
@@ -737,7 +786,7 @@ describe('PUBLICATION HOST SETUP (New publication host)', function () {
 			},
 			async () => {
 				window.getSelection().removeAllRanges();
-				card.querySelector('.button_copy_command').click();
+				card.querySelector('.step_save_draft .button_copy_command').click();
 				await settle();
 			},
 		);
@@ -747,8 +796,8 @@ describe('PUBLICATION HOST SETUP (New publication host)', function () {
 		assert.strictEqual(selection.rangeCount, 1, 'refused clipboard: one range selected');
 		assert.strictEqual(
 			selection.getRangeAt(0).toString(),
-			INSTALL_COMMAND,
-			'refused clipboard: exactly the block is selected',
+			INSTALL_STEPS[1].command,
+			'refused clipboard: exactly that command is selected',
 		);
 		window.getSelection().removeAllRanges();
 
@@ -766,6 +815,56 @@ describe('PUBLICATION HOST SETUP (New publication host)', function () {
 		);
 		assert.isNull(paired.querySelector('.one_machine_install'));
 		assert.isNull(paired.querySelector('details.kit_fold'));
+	});
+
+	it('the one-machine steps warn: another server is named, a developer build said, a missing pairing explained', async () => {
+		const content = await mount(
+			build_widget(
+				value([
+					one_machine_row({
+						install: install_of({
+							work_missing: 'no named account',
+							release: release_of({
+								dev: true,
+								archive: { url: 'https://code.museum.test/x.zip', host: 'code.museum.test', official: false },
+							}),
+						}),
+					}),
+				]),
+			),
+		);
+		const download = [...content.querySelectorAll('.step_download .install_warning')];
+		assert.strictEqual(download.length, 2);
+		assert.include(download[0].textContent, 'code.museum.test');
+		assert.include(
+			content.querySelector('.one_machine_install > .install_warning').textContent,
+			'no named account',
+		);
+	});
+
+	it('no code server publishes the running version: no steps, no Copy; the version and each answer are shown', async () => {
+		const content = await mount(
+			build_widget(
+				value([
+					one_machine_row({
+						install: install_of({
+							steps: null,
+							release: release_of({
+								archive: null,
+								checked: [{ host: 'master7.dedalo.dev', outcome: 'not_published' }],
+							}),
+						}),
+					}),
+				]),
+			),
+		);
+		const block = content.querySelector('.one_machine_install');
+		assert.isNull(block.querySelector('.install_steps'));
+		assert.isNull(block.querySelector('.button_copy_command'));
+		const text = block.querySelector('.install_warning').textContent;
+		assert.include(text, '7.0.0-rc.1');
+		assert.include(text, 'master7.dedalo.dev');
+		assert.ok(content.querySelector('details.kit_fold .button_build_kit'), 'the kit stays');
 	});
 
 	it('FIRST USE: only a paired draft offers it; it chains rules → push (that host) → probe, shows each outcome, reloads once', async () => {

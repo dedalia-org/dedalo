@@ -1502,13 +1502,14 @@ SHA=$(curl -fsSL --proto =https "$URL.sha256" | cut -c1-64)
 sudo sh install.sh --release "$URL" --release-sha256 "$SHA" -- --publication-host <instance> --draft /root/<instance>.draft.json
 ```
 
-The last line of the block the Publication hosts panel shows for a one-machine
-draft ([Publication host on one machine](publication_host_one_machine.md#run-it)).
+The Publication hosts panel shows this command with every value filled in, as the last of the
+five steps of a one-machine draft ([Publication host on one machine](publication_host_one_machine.md#run-it)).
 It installs the publication host's agent on this server from the verified
 release, never from the work system's own tree, which the account that runs
 Dédalo can write. `URL` is the release archive of the version this Dédalo runs,
 and `SHA` the sha256 that release was published with, compared with the release
-listing on GitHub. The panel names no version and never fills in either value.
+listing on GitHub when it is given there. The panel's steps need neither variable: they download
+the archive and its `.sha256` file first and pass both by path.
 
 `install.sh` hashes the archive and refuses it, before anything is extracted, when
 the sha256 differs or when `--release` or `--release-sha256` is empty (an unset

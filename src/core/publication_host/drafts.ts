@@ -83,10 +83,7 @@ import {
 	siblingRefusals,
 } from '../../../publication/host_agent/src/provision/siblings.ts';
 import { trimChars, trimEndChars } from '../../config/linear_text.ts';
-import {
-	publicationHostCommand,
-	UNITS_REFRESH_RECIPE,
-} from '../../config/units_refresh_command.ts';
+import { publicationHostCommand } from '../../config/units_refresh_command.ts';
 import { expectJsonObject, isJsonObject } from '../concepts/guards.ts';
 import {
 	JsonFileError,
@@ -95,6 +92,13 @@ import {
 	writeJsonFileAtomic,
 } from '../files/atomic_json.ts';
 import { NAME_GRAMMARS } from '../security/name_grammar.ts';
+import type { RunningReleaseSource } from '../update/running_release_source.ts';
+import {
+	archivePathOf,
+	type OneMachineStep,
+	oneMachineSteps,
+	shellWord,
+} from './one_machine_steps.ts';
 import {
 	HOST_NAME,
 	type PublicationHostRecord,
@@ -1104,11 +1108,7 @@ export function draftFileJson(
 /**
  * What the one-machine install block is built from: facts of THIS work system, read by the
  * panel (publication_host_setup.ts SetupDeps.installSource), never typed by anyone. None of
- * them is ever run by root: they fill the draft's `work` block. No release identity: the block
- * never names which release to fetch — the operator takes it, its URL and its sha256 from the
- * release's publication (UNITS_REFRESH_RECIPE), so the engine fills in nothing root decides by,
- * and the panel (a DATA-version consumer) never reads the identity
- * (release_identity_separation_tripwire).
+ * them is ever run by root: they fill the draft's `work` block.
  */
 export interface InstallSource {
 	/** The installed release tree the engine runs from: the draft's `work.checkout`. */
@@ -1129,8 +1129,12 @@ export interface InstallSource {
 export interface OneMachineInstall {
 	/** Where the block writes the draft: root-only, as the agent's install.sh requires of `--draft`. */
 	draft_file: string;
-	/** The block to paste into a root shell on THIS server. */
-	command: string;
+	/** The running version, where it can be downloaded, and what each code server said. */
+	release: RunningReleaseSource;
+	/** The commands, in order (one_machine_steps.ts); null when no server publishes the version. */
+	steps: OneMachineStep[] | null;
+	/** Why the draft names no work system (init then cannot pair by itself), or null. */
+	work_missing: string | null;
 }
 
 /**
@@ -1144,42 +1148,25 @@ export const DRAFT_HEREDOC_END = 'DEDALO_PUBLICATION_HOST_DRAFT';
 /** The directory the block writes the draft into (root's own: install.sh wants a root-owned file). */
 export const ONE_MACHINE_DRAFT_DIR = '/root';
 
-/** A word the shell reads back unchanged: bare when it is plainly safe, else single-quoted. */
-export function shellWord(value: string): string {
-	if (/^[A-Za-z0-9_@%+=:,./-]+$/.test(value)) return value;
-	return `'${value.replace(/'/g, `'\\''`)}'`;
-}
-
-/** A value inside a `#` comment: a control character could end the comment and run the rest. */
-function shellComment(value: string): string {
-	return [...value]
-		.map((char) => (char.charCodeAt(0) < 0x20 || char.charCodeAt(0) === 0x7f ? '?' : char))
-		.join('');
-}
-
 /**
- * THE ONE BLOCK a one-machine draft is installed with (spec §1.1, §9.14; RCX-078): on this
- * server, as root, two steps the operator page's guided install describes —
- *   1. the draft written as a root-only file (the agent's install.sh refuses a `--draft` another
- *      account can write: root never runs config a non-root account can change);
- *   2. the installer's --publication-host verb (units_refresh_command.ts publicationHostCommand,
- *      the one door): the RELEASE ARCHIVE of the version this work system runs, verified by
- *      install.sh against its PUBLISHED sha256 (`"$URL"` / `"$SHA"`, set by the operator from
- *      the release's publication — UNITS_REFRESH_RECIPE — never filled in here: everything this
- *      engine could fill them from is the account's that runs Dédalo) and staged root-owned;
- *      the verb installs the agent's dependencies into that stage and runs the STAGED agent's
- *      install.sh with `--source` = the stage (host/production/publication_host_verb.ts). It
- *      shows the source digest and asks before any of it runs as root; provision init then
- *      pairs the host itself (no kit, no package). A draft whose registry name is not its
- *      instance passes `--pair-name`. The draft carries this work system's own `work` block
- *      (oneMachineDraftJson), so init pairs with it whether or not a `dedalo-ts` unit runs it.
- * Root runs NOTHING from this server's Dédalo tree. Pure: every value is shell-quoted where it
- * is not plainly safe, and the draft goes through a quoted heredoc (no expansion inside).
+ * THE INSTALL of a one-machine draft (spec §1.1, §9.14; RCX-078): the five steps of
+ * one_machine_steps.ts, on this server, with the draft written as a root-only file (the agent's
+ * install.sh refuses a `--draft` another account can write: root never runs config a non-root
+ * account can change) and the installer's --publication-host verb on the running version's release
+ * archive. The verb stages that archive root-owned, installs the agent's dependencies into the
+ * stage and runs the STAGED agent's install.sh (host/production/publication_host_verb.ts), which
+ * shows the source digest and asks before any of it runs as root; provision init then pairs the
+ * host itself (no kit, no package). A draft whose registry name is not its instance passes
+ * `--pair-name`. The draft carries this work system's own `work` block (oneMachineDraftJson), so
+ * init pairs with it whether or not a `dedalo-ts` unit runs it.
+ * Root runs NOTHING from this server's Dédalo tree. Pure: every value is plain by its own grammar
+ * or shell-quoted, and the draft goes through a quoted heredoc (no expansion inside).
  */
 export function oneMachineInstall(
 	name: string,
 	draft: PanelDraft,
 	source: InstallSource,
+	release: RunningReleaseSource,
 ): OneMachineInstall {
 	if (draft.listen.kind !== 'unix') {
 		throw new Error(`draft '${name}' listens on TLS: two machines install from the kit`);
@@ -1190,36 +1177,20 @@ export function oneMachineInstall(
 	}
 	const draftFile = `${ONE_MACHINE_DRAFT_DIR}/${draft.instance}.draft.json`;
 	const file = shellWord(draftFile);
-	const lines = [
-		'# On THIS server, as root. One machine: provision init pairs the host itself.',
-		"# 1. The draft, as a file only root can write (the agent's install.sh refuses any other).",
-		`(umask 077 && rm -f ${file} && cat > ${file}) <<'${DRAFT_HEREDOC_END}'`,
-		...json.replace(/\n$/, '').split('\n'),
-		DRAFT_HEREDOC_END,
-		...workMissingLines(source),
-		'# 2. The agent, from the RELEASE ARCHIVE of the version this work system runs,',
-		"#    verified against its PUBLISHED sha256 before any of it runs — never from this server's Dédalo tree,",
-		'#    which another account can write. The guided install shows the source digest and asks first.',
-		`#    Set URL and SHA first: ${UNITS_REFRESH_RECIPE}`,
-		// ONE line, the last: nothing pasted after it waits in the terminal when install.sh asks.
-		publicationHostCommand(draft.instance, draftFile, name === draft.instance ? null : name),
-	];
+	const saveDraft = `(umask 077 && rm -f ${file} && cat > ${file}) <<'${DRAFT_HEREDOC_END}'\n${json}${DRAFT_HEREDOC_END}\n`;
+	const install = publicationHostCommand(
+		draft.instance,
+		draftFile,
+		archivePathOf(release.version),
+		name === draft.instance ? null : name,
+	);
+	const work = oneMachineWork(source);
 	return {
 		draft_file: draftFile,
-		command: `${lines.join('\n')}\n`,
+		release,
+		steps: oneMachineSteps(release, saveDraft, install),
+		work_missing: 'work' in work ? null : work.missing,
 	};
-}
-
-/** A comment when the draft names no work system (oneMachineWork): init then prints the pairing. */
-function workMissingLines(source: InstallSource): string[] {
-	const named = oneMachineWork(source);
-	if ('work' in named) return [];
-	// The reason quotes the refused value: a control character (a newline in a path) must never end
-	// the comment and run the rest as root shell.
-	return [
-		`# The draft names no work system (${shellComment(named.missing)}): provision init cannot pair by itself`,
-		'#    and prints the pairing command at the end, with the account, checkout and Bun to fill in.',
-	];
 }
 
 // --------------------------------------------------------------------------------- the store

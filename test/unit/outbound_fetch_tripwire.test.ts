@@ -211,6 +211,8 @@ const ADDRESS_POLICY: Record<string, string> = {
 		'assertConfiguredMasterUrl: the URL must be EXACTLY (normalized) a configured ontology-master API URL (ONTOLOGY_SERVERS / the install plan official constant) — operator configuration, never client text; a LAN master is legitimate, so the public-address policy does not apply',
 	'src/core/update/code_manifest_pin.ts':
 		'assertConfiguredMasterUrl: the URL must be EXACTLY (normalized) a configured CODE_SERVERS entry (already https-filtered, U-24) — the master the requested archive came from, resolved from configuration, never client text (U-41)',
+	'src/core/update/running_release_source.ts':
+		"assertConfiguredMasterUrl on the CODE_SERVERS entry (already https-filtered, U-24), and the URL asked is that entry's own origin + the release path of the running identity — never client text",
 	// Not a fetchBoundedText caller: a private-destination DOOR with its own call, held to
 	// the same rule — its one URL is its policy's output (asserted below).
 	'src/core/publication_host/transport.ts':

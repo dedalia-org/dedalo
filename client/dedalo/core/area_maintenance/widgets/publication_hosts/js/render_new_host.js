@@ -28,13 +28,15 @@ import { release_kind_text, release_text } from './render_api_lockstep.js';
  *   drafts       : Array<{name, created_at, draft, state:'awaiting'|'paired'|'unknown',
  *                  paired_as, kit:{name, instance, release, sha256, size,
  *                  built_at, file_name}|null,
- *                  install:{draft_file, command}|null}> | null
+ *                  install:{draft_file, steps:Array<{id, command}>|null, work_missing,
+ *                  release:{version, dev, archive:{url, host, official}|null,
+ *                  checked:Array<{host, outcome}>}}|null}> | null
  *
  * ONE MACHINE FIRST (spec §1.1): the form asks where the public website runs —
  * on THIS server (another vhost: the default, a socket listener, init pairs it
  * itself) or on another server (mTLS, the kit + the sealed package). An
- * awaiting one-machine draft shows the ONE block to run on this server as
- * root (`install`, built by the server: drafts.ts oneMachineInstall); its kit
+ * awaiting one-machine draft shows the steps to run on this server (`install`,
+ * built by the server: drafts.ts oneMachineInstall), each with its own Copy; its kit
  * stays available, folded. A PAIRED draft offers First use (docs step 10):
  * run_first_use chains the widget's own apply_rules → push_apis →
  * probe_public, each step's outcome shown as it lands.
@@ -359,7 +361,7 @@ const render_draft = function (self, row, parent, body_response, release_kind = 
 	// `unknown` (the host registry is unreadable) is NOT awaiting: no install advice, no kit
 	// build — whether the draft is already paired cannot be known (P2-22)
 	const awaiting = row.state === 'awaiting';
-	// one machine, awaiting: the block to run here is THE path; the kit folds under it
+	// one machine, awaiting: the steps to run here are THE path; the kit folds under it
 	const one_machine_install = !two && awaiting && row.install ? row.install : null;
 	if (one_machine_install) {
 		render_one_machine_install(one_machine_install, card);
@@ -433,15 +435,54 @@ const render_draft = function (self, row, parent, body_response, release_kind = 
 }; //end render_draft
 
 /**
+ * INSTALL_STEP_TEXT
+ * What each step of the one-machine install says: its title and its note, by
+ * the server's step id (one_machine_steps.ts OneMachineStepId).
+ * @returns {Object<string, {title: string, note: string}>}
+ */
+const install_step_text = () => ({
+	become_root: {
+		title: get_label.publication_hosts_step_root || 'Become root',
+		note:
+			get_label.publication_hosts_step_root_note ||
+			'Open a terminal on this server and run every step in it. If you are already root, skip this step.',
+	},
+	save_draft: {
+		title: get_label.publication_hosts_step_draft || 'Save the configuration',
+		note:
+			get_label.publication_hosts_step_draft_note ||
+			'It creates the configuration file of this publication host and prints nothing.',
+	},
+	download: {
+		title: get_label.publication_hosts_step_download || 'Download Dédalo',
+		note:
+			get_label.publication_hosts_step_download_note ||
+			'It downloads the same version this Dédalo runs, and its checksum. It can take several minutes.',
+	},
+	check: {
+		title: get_label.publication_hosts_step_check || 'Check the download',
+		note:
+			get_label.publication_hosts_step_check_note ||
+			'It must print the file name followed by OK. If it does not, stop and repeat the previous step. It also takes the installer out of the download.',
+	},
+	install: {
+		title: get_label.publication_hosts_step_install || 'Install',
+		note:
+			get_label.publication_hosts_step_install_note ||
+			'The installer asks some questions and shows its changes before it applies them. When it finishes, reload this panel: this draft shows as paired.',
+	},
+});
+
+/**
  * RENDER_ONE_MACHINE_INSTALL
- * The ONE block an awaiting one-machine draft is installed with, on THIS
- * server, as root (the server builds it: drafts.ts oneMachineInstall — the
- * draft as a root-only file, then the installer's --publication-host verb from
- * the RELEASE ARCHIVE checked against its PUBLISHED sha256, RCX-078: the
- * operator sets URL and SHA, never this page). Pairing happens during
- * that install; the card then reads "Paired as". Shown as TEXT, with a copy
- * button.
- * @param {{command: string}} install
+ * The steps an awaiting one-machine draft is installed with, on THIS server
+ * (the server builds them: drafts.ts oneMachineInstall, one_machine_steps.ts).
+ * Every command is complete — the version, its address and the paths are the
+ * server's — shown as TEXT with its own Copy, which copies that command and
+ * nothing else. No code server publishing the running version → no steps: the
+ * card says so, with what each server answered. Pairing happens during the
+ * install; the card then reads "Paired as".
+ * @param {{release: Object, steps: Array<{id: string, command: string}>|null, work_missing: string|null}} install
  * @param {HTMLElement} card
  * @returns {HTMLElement}
  */
@@ -457,28 +498,135 @@ const render_one_machine_install = function (install, card) {
 		text_content: get_label.publication_hosts_install_here || 'Install on this server',
 		parent: block,
 	});
+	if (!install.steps) {
+		render_release_missing(install.release, block);
+		return block;
+	}
 	ui.create_dom_element({
 		element_type: 'p',
 		class_name: 'one_machine_install_note',
 		text_content:
 			get_label.publication_hosts_install_here_note ||
-			'Run this block on this server, as root. The host pairs itself during the install: no kit and no package are needed. Once paired, this draft shows it.',
+			'Run these steps in order. The host pairs itself during the install: no kit and no package are needed.',
 		parent: block,
 	});
+	if (install.work_missing) {
+		install_warning(
+			`${
+				get_label.publication_hosts_install_no_pairing ||
+				'The host cannot pair itself: the installer prints the pairing command at the end.'
+			} (${install.work_missing})`,
+			block,
+		);
+	}
+	const list = ui.create_dom_element({
+		element_type: 'ol',
+		class_name: 'install_steps',
+		parent: block,
+	});
+	const texts = install_step_text();
+	for (const step of install.steps) {
+		render_install_step(step, texts[step.id], install.release, list);
+	}
+
+	return block;
+}; //end render_one_machine_install
+
+/**
+ * RENDER_INSTALL_STEP
+ * One step: title, note, the command and its Copy. The download names the
+ * version, and says when its server is not an official one or its archive may
+ * be newer than the running code (a developer build).
+ * @param {{id: string, command: string}} step
+ * @param {{title: string, note: string}|undefined} text
+ * @param {Object} release
+ * @param {HTMLElement} list
+ */
+const render_install_step = function (step, text, release, list) {
+	const item = ui.create_dom_element({
+		element_type: 'li',
+		class_name: `install_step step_${step.id}`,
+		parent: list,
+	});
+	// the number is text: the page resets list markers
+	const title = `${list.children.length}. ${text ? text.title : step.id}`;
+	ui.create_dom_element({
+		element_type: 'h5',
+		class_name: 'install_step_title',
+		text_content: step.id === 'download' ? `${title} ${release.version}` : title,
+		parent: item,
+	});
+	ui.create_dom_element({
+		element_type: 'p',
+		class_name: 'install_step_note dd_note',
+		text_content: text ? text.note : '',
+		parent: item,
+	});
+	if (step.id === 'download' && !release.archive.official) {
+		install_warning(
+			`${
+				get_label.publication_hosts_step_other_server ||
+				'This is not an official Dédalo server. Continue only if it belongs to your institution:'
+			} ${release.archive.host}`,
+			item,
+		);
+	}
+	if (step.id === 'download' && release.dev) {
+		install_warning(
+			get_label.publication_hosts_step_dev_build ||
+				'This Dédalo runs a developer build. The download can be newer than the installed code.',
+			item,
+		);
+	}
 	const pre = ui.create_dom_element({
 		element_type: 'pre',
-		class_name: 'one_machine_command',
-		text_content: String(install.command || ''),
-		parent: block,
+		class_name: 'install_step_command',
+		text_content: step.command,
+		parent: item,
 	});
-	const button_copy = button(block, 'button_copy_command', get_label.copy || 'Copy', false);
+	const button_copy = button(item, 'button_copy_command', get_label.copy || 'Copy', false);
+	button_copy.setAttribute('aria-label', `${get_label.copy || 'Copy'}: ${title}`);
 	button_copy.addEventListener('click', async (e) => {
 		e.stopPropagation();
 		await copy_text(pre);
 	});
+}; //end render_install_step
 
-	return block;
-}; //end render_one_machine_install
+/**
+ * RENDER_RELEASE_MISSING
+ * No configured code server publishes the running version: which version, and
+ * what each server answered. Never a link that would fail.
+ * @param {{version: string, checked: Array<{host: string, outcome: string}>}} release
+ * @param {HTMLElement} parent
+ */
+const render_release_missing = function (release, parent) {
+	const outcomes = {
+		not_published: get_label.publication_hosts_server_not_published || 'does not publish it',
+		refused: get_label.publication_hosts_server_refused || 'answered with an error',
+		no_answer: get_label.publication_hosts_server_no_answer || 'did not answer',
+		not_https: get_label.publication_hosts_server_not_https || 'is not reached over https',
+	};
+	const checked = release.checked
+		.map((server) => `${server.host}: ${outcomes[server.outcome] || server.outcome}`)
+		.join(' · ');
+	install_warning(
+		`${
+			get_label.publication_hosts_release_missing ||
+			'The steps cannot be shown: the version this Dédalo runs was not found on the configured code servers (CODE_SERVERS). Add a server that publishes it (beta7.dedalo.dev for a prerelease), or install from the kit below.'
+		} ${release.version}${checked === '' ? '' : ` — ${checked}`}`,
+		parent,
+	);
+}; //end render_release_missing
+
+/** One warning line inside the install steps. */
+const install_warning = function (text, parent) {
+	return ui.create_dom_element({
+		element_type: 'p',
+		class_name: 'install_warning dd_note state_warning',
+		text_content: text,
+		parent: parent,
+	});
+}; //end install_warning
 
 /**
  * COPY_TEXT

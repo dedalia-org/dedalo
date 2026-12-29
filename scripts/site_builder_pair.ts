@@ -54,7 +54,7 @@ import { readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { CONFIG_CATALOG } from '../src/config/catalog/index.ts';
 import { parseEnvFile, privateDir } from '../src/config/env.ts';
-import { shellWord } from '../src/core/publication_host/drafts.ts';
+import { shellWord } from '../src/core/publication_host/one_machine_steps.ts';
 
 /**
  * THE KEYS THIS SCRIPT IS ALLOWED TO WRITE. It pairs a site builder; it is not a general

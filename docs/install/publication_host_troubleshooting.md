@@ -723,8 +723,8 @@ development packages). Run `install.sh` again from the source or the kit
 The draft cannot be read, is not JSON, holds a key or a value a draft does not take (each is
 named by its path, never by its value), or declares another instance than the one on the
 command line. On a first run without `--draft`: there is no declaration yet, so the draft is
-needed. Fix the file ([the draft](publication_host_init.md#the-draft)), or copy the block
-from the panel again.
+needed. Fix the file ([the draft](publication_host_init.md#the-draft)), or run the panel's
+**Save the configuration** step again.
 
 #### `refused.declaration` {#init-refused-declaration}
 

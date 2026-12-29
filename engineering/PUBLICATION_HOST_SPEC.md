@@ -2432,25 +2432,31 @@ never "no drafts". A draft's state is DERIVED: `paired` while the registry holds
 its instance (on TLS, at its address), `awaiting` otherwise. `remove_draft` drops a draft and
 its cached kit; a paired host stays paired.
 
-**One machine first (2026-11-25; root stage RCX-078, 2026-12-12).** Root's draft row of an
-AWAITING one-machine (`unix`) draft carries `install: {draft_file, command}`
+**One machine first (2026-11-25; root stage RCX-078, 2026-12-12; five steps, 2026-12-29).** Root's draft row of an
+AWAITING one-machine (`unix`) draft carries `install: {draft_file, release, steps, work_missing}`
 (`drafts.ts` `oneMachineInstall`; null for a paired draft, a two-machine draft, or when the
-install source could not be read): ONE block to paste into a root shell on this server, two
-steps — (1) the draft written to `/root/<instance>.draft.json` as a root-only 0600 file through
-a QUOTED heredoc (no expansion; the terminator `DRAFT_HEREDOC_END` is asserted absent from the
-draft), because the agent's `install.sh` refuses a `--draft` another account can write; (2) the
-installer's `--publication-host` verb (`units_refresh_command.ts publicationHostCommand`, the
-one bootstrap door): `sudo sh install.sh --release "$URL" --release-sha256 "$SHA" --
---publication-host <instance> --draft <file>`, plus `--pair-name <name>` when the registry name
-is not the instance, so init's own pairing (§9.1 B5) lands under the name the panel shows.
-**Root runs nothing from the work system's tree** (owner ruling 2026-12-10: the root stage is a
-release archive checked against a PUBLISHED sha256). The block names NO release (RCZ-196; the
-WC 2026-12-13 addendum removed `release`, and release_identity_separation_tripwire forbids the
-panel reading `RELEASE_IDENTITY`): its comment says "the version this work system runs" and
-points to the recipe (`UNITS_REFRESH_RECIPE`); the release, its URL and its SHA are the
-operator's to take from the release listing. The block never fills in `$URL` or `$SHA` — every source the engine has is the engine account's, and a
-sha256 the panel computed (the 2026-12-11 interim: a pinned `install.sh` copy,
-`install_sh_sha256`) is the engine vouching for itself. install.sh verifies the archive before
+install facts could not be read). `steps` (`one_machine_steps.ts`) are five commands, each copied
+alone and complete: `become_root` (`sudo -i`); `save_draft`, the draft written to
+`/root/<instance>.draft.json` as a root-only 0600 file through a QUOTED heredoc (no expansion; the
+terminator `DRAFT_HEREDOC_END` is asserted absent from the draft), because the agent's
+`install.sh` refuses a `--draft` another account can write; `download`, the running version's
+release archive and the `.sha256` beside it; `check`, `sha256sum -c` (C locale: the verdict is `OK`) and only then `install.sh`
+taken OUT OF that archive to `/root/dedalo-install.sh`; `install`, the installer's
+`--publication-host` verb (`units_refresh_command.ts publicationHostCommand`) on that archive and
+the digest read from the `.sha256` file, plus `--pair-name <name>` when the registry name is not
+the instance, so init's own pairing (§9.1 B5) lands under the name the panel shows. No step holds
+a comment or reads a variable another step sets.
+**Which archive** (`src/core/update/running_release_source.ts`): `<release identity>.zip` on the
+first configured `CODE_SERVERS` entry, in the operator's order, whose `.sha256` for it answers a
+digest (asked at panel load, https only, 4 s, only when a one-machine draft awaits). A server
+that is not `master7`/`beta7` (`update_hosts.ts isOfficialUpdateUrl`) is named in the step. None
+publishes it → `steps: null`, and the card shows the version and each server's outcome.
+**Root runs nothing from the work system's tree** (owner ruling 2026-12-10, kept: the root stage
+is a release archive checked against a PUBLISHED sha256, and the bootstrap itself now comes from
+that archive). **The engine fills in the URL** (owner decision 2026-12-29, amending RCX-078 and
+RCZ-196): it already writes every line root pastes, so a blank URL withheld nothing from a
+compromised engine and left the operator to find what only Dédalo knows. It still never passes
+a sha256: root reads that from the server. install.sh verifies the archive before
 extracting it and refuses a mismatch, an empty `$SHA` or an empty `$URL` (exit 3); the verb
 (`host/production/publication_host_verb.ts`) then judges its own tree with `assertVerifiedStage`
 under its own name (`install.state_conflict`: a checkout is refused before anything runs),
@@ -2459,9 +2465,9 @@ bounded runner, cache `/var/lib/dedalo-install/bun-install-cache`, env = the fix
 named proxy/TLS/registry allow-list), and runs the STAGED agent `install.sh <instance> --source
 <stage> --draft <file>` on the operator's terminal; its exit status is the verb's (1 refused, 77
 not root). The verb accepts no other flag (`PUBLICATION_HOST_ALONE_SENTENCE`). Every value is
-shell-quoted where it is not plainly safe (`shellWord`). The client shows the block with Copy
+shell-quoted where it is not plainly safe (`shellWord`). The client shows each step with its own Copy
 and folds the kit under *Or install from a kit*. `save_draft`'s sentence follows the topology
-(`savedDraftSentence`: unix → run the install block, no kit, no package; tls → build the kit,
+(`savedDraftSentence`: unix → run the install steps, no kit, no package; tls → build the kit,
 install, pair with the sealed package).
 
 **First use.** A paired draft card (paired by `pair_package` or by init's one-machine pairing:
