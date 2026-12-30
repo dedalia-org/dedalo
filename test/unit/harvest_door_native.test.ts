@@ -18,6 +18,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
+import { join } from 'node:path';
 import { DedaloError, isDedaloError, toErrorBody } from '../../src/core/errors/index.ts';
 import { specOf } from '../../src/core/errors/registry.ts';
 import {
@@ -122,6 +123,7 @@ import {
 	SSRF_REFUSAL_KINDS,
 } from '../../src/core/security/ssrf_guard.ts';
 import { RELEASE_IDENTITY } from '../../src/core/update/build_stamp.ts';
+import type { RobotsCacheHeapReport } from '../helpers/robots_cache_heap_child.ts';
 
 /**
  * The door, ARMED for this file's scripted sites: a transport override is honoured only inside a
@@ -271,6 +273,21 @@ function harvest(site: FakeSite, request: Partial<HarvestRequest> & { url: strin
 }
 
 const NOT_FOUND: Scripted = { status: 404 };
+
+/** The full robots.txt cache, measured alone (test/helpers/robots_cache_heap_child.ts). */
+async function robotsCacheHeap(): Promise<RobotsCacheHeapReport> {
+	const child = Bun.spawn(
+		[process.execPath, 'run', join(import.meta.dir, '..', 'helpers', 'robots_cache_heap_child.ts')],
+		{ env: { ...process.env }, stdout: 'pipe', stderr: 'pipe' },
+	);
+	const [stdout, stderr, exitCode] = await Promise.all([
+		new Response(child.stdout).text(),
+		new Response(child.stderr).text(),
+		child.exited,
+	]);
+	if (exitCode !== 0) throw new Error(`heap child exited ${exitCode}: ${stderr.slice(-2000)}`);
+	return JSON.parse(stdout.trim().split('\n').at(-1) ?? '') as RobotsCacheHeapReport;
+}
 
 beforeEach(() => {
 	clearRobotsCache();
@@ -1161,33 +1178,18 @@ describe('robots.txt — the per-origin cache', () => {
 	 * The budget is a promise about MEMORY, so it is measured as memory: 512 origins of
 	 * 4096 one-character rules (plus one reserved escape, which once copied them all)
 	 * pinned 230 MB while the weight read a quarter of its budget (measured 2026-09-29).
+	 * Read in a process of its own (robots_cache_heap_child.ts): in this one, shared
+	 * with every other gate, the same cache once read 60.8 MB (GitHub, 2026-12-29);
+	 * alone it reads 16.1 MB every time.
 	 */
 	test('512 hostile files of short rules retain no more than the cache budget', async () => {
-		const body = `User-agent: *\n${'Disallow: /\n'.repeat(ROBOTS_MAX_RULES - 1)}Disallow: /%2F\n`;
-		const encoded = new TextEncoder().encode(body);
-		const hop = async () => ({
-			status: 200,
-			headers: new Headers(),
-			location: null,
-			bytes: encoded,
-			truncated: false,
-			bodySkipped: false,
-		});
-		clearRobotsCache();
-		Bun.gc(true);
-		const before = process.memoryUsage().heapUsed;
-		const now = Date.now();
-		for (let i = 0; i < ROBOTS_MAX_ORIGINS; i++)
-			await robotsPolicyFor(new URL(`https://s${i}.hostile.test/x`), now, { hop });
-		Bun.gc(true);
-		const retained = process.memoryUsage().heapUsed - before;
-		expect(cachedRobotsWeight()).toBeLessThanOrEqual(ROBOTS_CACHE_MAX_WEIGHT);
-		expect(cachedRobotsOrigins()).toBeLessThan(ROBOTS_MAX_ORIGINS);
+		const report = await robotsCacheHeap();
+		expect(report.weight).toBeLessThanOrEqual(ROBOTS_CACHE_MAX_WEIGHT);
+		expect(report.origins).toBeLessThan(ROBOTS_MAX_ORIGINS);
 		// The estimate must not undercount: what is retained stays within the budget
 		// (a quarter of slack for the heap's own noise).
-		expect(retained).toBeLessThan(ROBOTS_CACHE_MAX_WEIGHT * 1.25);
-		clearRobotsCache();
-	}, 30_000);
+		expect(report.retained).toBeLessThan(ROBOTS_CACHE_MAX_WEIGHT * 1.25);
+	});
 
 	test('a trailing-dot host is the same server: one robots.txt read, one pace', async () => {
 		const site = fakeSite({
