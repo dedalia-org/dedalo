@@ -757,7 +757,8 @@ function bootEnvironment(plan: InstallPlan, missing: Readonly<Record<string, str
 function announcementOf(plan: InstallPlan): RunAnnouncement {
 	const { answers } = plan;
 	return {
-		title: `Dédalo TS install — entity '${answers.entity}', db '${answers.db_database}'`,
+		// A carried configuration names the entity itself: no answer does.
+		title: `Dédalo TS install — ${configCarried(answers) ? 'existing project' : `entity '${answers.entity}'`}, db '${answers.db_database}'`,
 		notes: plan.notes,
 		warnings: plan.warnings,
 		suggestions: plan.suggestions,

@@ -195,6 +195,26 @@ describe('the media', () => {
 	});
 
 	test.skipIf(process.getuid?.() === 0)(
+		'a media folder this account may not look into is not a missing one',
+		() => {
+			const root = tree('closed');
+			chmodSync(root, 0o000);
+			const own = projectMediaProblem(root) ?? '';
+			chmodSync(root, 0o700);
+			expect(own).toContain('sudo chown -R');
+			expect(own).not.toContain('holds none');
+
+			const above = join(scratch, 'above');
+			mkdirSync(join(above, 'media', 'image'), { recursive: true });
+			chmodSync(above, 0o000);
+			const beyond = projectMediaProblem(join(above, 'media')) ?? '';
+			chmodSync(above, 0o700);
+			expect(beyond).toContain(`'${above}' does not let it through`);
+			expect(beyond).not.toContain('is not there');
+		},
+	);
+
+	test.skipIf(process.getuid?.() === 0)(
 		'a folder or a file this account cannot use: named, with the command',
 		() => {
 			for (const [name, path, mode] of [

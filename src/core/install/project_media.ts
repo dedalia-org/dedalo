@@ -11,7 +11,7 @@
 
 import { accessSync, constants, type Dirent, readdirSync, statSync } from 'node:fs';
 import { userInfo } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { shellQuote } from './screen_model.ts';
 
 /** The type folders of a media tree; one is enough (a project may use a single kind). */
@@ -74,14 +74,23 @@ function unusable(root: string, served: boolean): string[] {
 	return refused;
 }
 
-const isDirectory = (path: string): boolean | null => {
+/** A `folder`; one this account is not let through to (`closed`); null: there is none. */
+function presence(path: string): 'folder' | 'closed' | null {
 	try {
-		return statSync(path).isDirectory();
-	} catch {
-		// swallow:probe absent or unreachable: not a folder this account can use
+		return statSync(path).isDirectory() ? 'folder' : null;
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === 'EACCES') return 'closed';
+		// swallow:probe nothing at that path: no folder there
 		return null;
 	}
-};
+}
+
+/** The folder above `path` that does not let this account through. */
+function closedAbove(path: string): string {
+	let folder = dirname(path);
+	while (presence(folder) === 'closed') folder = dirname(folder);
+	return folder;
+}
 
 const NO_MEDIA = 'if the project has no media, say so with --project-no-media';
 
@@ -93,10 +102,15 @@ export function mediaMissing(
 	if (root === null) {
 		return `no media folder is configured: name the project's with --media-path (${NO_MEDIA})`;
 	}
-	if (!isDirectory(root)) {
+	const found = presence(root);
+	if (found === 'closed') {
+		return `this account (uid ${userInfo().uid}) cannot reach the project's media folder '${root}': '${closedAbove(root)}' does not let it through. Allow it to pass there, or put the media in another folder`;
+	}
+	if (found === null) {
 		return `the project's media folder '${root}' is not there: name the folder that holds it with --media-path (${NO_MEDIA})`;
 	}
-	return folders.some((folder) => isDirectory(join(root, folder)))
+	// One this account cannot look into counts: whose it is, is judged next, with the cure.
+	return folders.some((folder) => presence(join(root, folder)) !== null)
 		? null
 		: `'${root}' holds none of Dédalo's media folders (${folders.join(', ')}): put the project's media there, or name where it is with --media-path (${NO_MEDIA})`;
 }

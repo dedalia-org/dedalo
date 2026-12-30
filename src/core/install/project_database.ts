@@ -24,7 +24,7 @@
  * on extensions and on the schema (only their owner may write those).
  */
 
-import { mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, mkdtempSync, openSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { z } from 'zod';
@@ -474,6 +474,8 @@ export async function backupProjectDatabase(
 	const part = inFlightName(path);
 	// Its own earlier attempt, cut short: this name belongs to this install.
 	rmSync(part, { force: true });
+	// The whole project, its password hashes too: only this account's, whatever the umask.
+	closeSync(openSync(part, 'wx', 0o600));
 	const child = Bun.spawn(
 		[
 			...osUserArgv(conn),

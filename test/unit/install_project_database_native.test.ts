@@ -21,6 +21,7 @@ import {
 	readdirSync,
 	readFileSync,
 	rmSync,
+	statSync,
 	truncateSync,
 	writeFileSync,
 } from 'node:fs';
@@ -349,6 +350,7 @@ describe('B–D. on real databases', () => {
 		const { msg } = await backupProjectDatabase(name, ID, source);
 		expect(msg).toContain(path);
 		expect(existsSync(`${path}.part`)).toBe(false);
+		expect(statSync(path).mode & 0o777).toBe(0o600);
 		expect(await projectBackedUp(name)).toMatchObject({ ok: true });
 		expect(await run(source, CHECKSUMS)).toBe(before);
 		await emptyTarget();
