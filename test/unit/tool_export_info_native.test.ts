@@ -112,7 +112,6 @@ registerSessionCleanup();
 
 const LANG = 'lg-eng';
 const TABLE = 'matrix_test';
-const REFUSAL = 'perm.export_column_out_of_scope';
 
 const W = 'zzxw1';
 const W_FILTER = 'zzxw2';
