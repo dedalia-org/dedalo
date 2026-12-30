@@ -92,3 +92,7 @@ nodes). No vendored v7 node carries it.
   list is unchanged. Gates: the edit-door and list-value cases of
   `datalist_projects_scope_native` (+ the deleted-target CONTROL) and of
   `datalist_record_filter_native`.
+
+## Addendum 2026-12-30 — link targets are not limited by projects
+
+The projects filter no longer narrows an option list. The `dd478` list, the Users rule and the preset owner rule do. See `WC-2026-12-30-link-targets-not-project-scoped`.

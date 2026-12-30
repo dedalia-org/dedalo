@@ -21,10 +21,15 @@
  * panel, state widget, identify, an unsaved temporal record). Else (PHP
  * `elseif` :2871) `properties.filtered_by_search` is the filter verbatim.
  *
- * THE PRINCIPAL (PHP COMP-01): the enumeration is the REAL search — the
- * request principal's projects filter and dd478 allow-list apply, exactly as
- * PHP's search::get_instance did. One enumeration path (the assembler), with or
- * without a filter.
+ * THE PRINCIPAL: the enumeration is the REAL search (one path, the assembler, with
+ * or without a filter), run THROUGH THE LINK (owner ruling 2026-12-30,
+ * WC-2026-12-30-link-targets-not-project-scoped — it reverses the projects half of
+ * WC-2026-11-12-datalist-principal-record-scope): whoever may read the component is
+ * offered EVERY target, whatever project it is in. What still narrows the list: the
+ * caller's own dd478 record list (an admin's too), the Users section's rule and the
+ * owner of a private preset (search/sql_assembler.ts linkSearchGates). One caller
+ * keeps the caller's PROJECTS on top ({@link DatalistReach} `projects`): the option
+ * labels that leave for an external AI (src/ai/identify/vision.ts).
  *
  * HIDE ddo values are resolved per option (PHP :2931-2955) — see
  * DatalistHideItem. They were emitted as `[]` until 2026-07-31, which broke
@@ -42,11 +47,15 @@
  * naming the fix) — never silently served the full list; next to either, the
  * key is ignored (WC-2026-11-13-datalist-labels-restricted-and-dynamic-filter).
  *
- * A STORED pick outside the built list (owner ruling C6, same WC): when its
- * target row still exists it is marked, not hidden — the edit datalist gains an
- * opaque `restricted` entry and the list value the `restricted` label — so the
- * widget keeps the selection and the next save cannot drop it unnoticed (PHP
- * hid it). A pick whose target row is gone stays blank, as in PHP.
+ * A STORED pick outside the built list (owner ruling C6, same WC; narrowed by the
+ * 2026-12-30 ruling): it is never hidden. A target of the component's own configured
+ * sections that the reader's dd478 list does not withhold shows its REAL label (the
+ * list lacks it only because a filter, the Users rule or a preset's owner keeps it
+ * out of the OFFER); any other pick whose row exists — withheld by dd478, or in a
+ * section the config does not name — is marked: the edit datalist gains an opaque
+ * `restricted` entry and the list value the `restricted` label, so the widget keeps
+ * the selection and the next save cannot drop it unnoticed (PHP hid it). A pick
+ * whose target row is gone stays blank, as in PHP.
  */
 
 import type { FilterRecordsDatalistItem } from '../api/handlers/filter_records_datalist.ts';
@@ -72,6 +81,7 @@ import {
 import { resolveComponentValue, shownItems } from '../resolve/component_data.ts';
 import { currentApplicationLang } from '../resolve/request_lang.ts';
 import type { SearchStatement } from '../search/search_statement.ts';
+import { resolveOwnConfigMap } from '../section/list_definitions/section_list.ts';
 import {
 	currentDerivedGenerations,
 	type DerivedGenerations,
@@ -81,10 +91,10 @@ import {
 	memoizeSectionsReadAt,
 	registerSectionDataListener,
 } from '../section_record/save_event.ts';
-import { frontierRecordReference } from '../security/frontier_scope.ts';
+import { asLinkFloor, frontierRecordReference } from '../security/frontier_scope.ts';
 import type { Principal } from '../security/permissions.ts';
 import { ddoIsAuthorized, getSectionPermissions } from '../security/permissions.ts';
-import { storedTargetInScope } from '../security/record_scope.ts';
+import { linkTargetVisible } from '../security/record_scope.ts';
 import { currentPrincipal } from '../security/request_context.ts';
 import {
 	getTermByLocator,
@@ -145,8 +155,10 @@ export interface DatalistItem {
 	/**
 	 * EDIT-only opaque completion (owner ruling C6, 2026-11-13;
 	 * WC-2026-11-13-datalist-labels-restricted-and-dynamic-filter): the
-	 * component's STORED pick is outside the built list (out of the caller's
-	 * scope, or outside the record-resolved filter) but its target row exists.
+	 * component's STORED pick is outside the built list, its target row exists,
+	 * and the reader may not see it — their dd478 list withholds it, or it lives
+	 * in a section the component's config does not name
+	 * (WC-2026-12-30-link-targets-not-project-scoped: a project never withholds).
 	 * `value` is the stored locator (so the widget keeps the selection and the
 	 * next save round-trips it), `label` the `restricted` catalog string,
 	 * `hide` empty. Never on a shared getDatalist list — only
@@ -242,8 +254,9 @@ async function modelDatalistSource(
  * LRU eviction: a wide multi-hierarchy browse that thrashes past 500 entries
  * rebuilds everything from zero — measure the hit rate there and raise the
  * cap if it thrashes, never remove the owner from the key. The statement part
- * adds keys only where the enumeration DIFFERS (a record-resolved filter, a
- * scoped principal on a gated section) — equal scopes share one entry.
+ * adds keys only where the enumeration DIFFERS (a record-resolved filter, a dd478
+ * list, the Users rule, a preset's owner, the `projects` reach) — equal scopes share
+ * one entry.
  */
 const MAX_DATALIST_CACHE_ENTRIES = 500;
 
@@ -273,12 +286,17 @@ const datalistCache = createOntologyCache<string, DatalistItem[]>();
  * THE ENUMERATION (`statements`): the fingerprint of every target section's
  * option search — the WHERE the assembler renders for THIS caller and THIS
  * record: the record-resolved filter (T1-9: two records with the same
- * reference value share one list, no per-record eviction needed), the
- * projects filter + dd478 allow-list of the principal, on the main alias AND
- * on every hop the filter path opens (T1-13 / PHP COMP-01). Keyed by WHAT the
- * search selects, never by user id: two non-admins with the same projects, or
- * any callers of an ungated vocabulary section, share one list; and no second
- * statement of the ACL rules exists to drift from the assembler's.
+ * reference value share one list, no per-record eviction needed) and every
+ * record rule the link search keeps for the principal — the dd478 allow-list, the
+ * Users section's rule, a private preset's owner — on the main alias AND on every
+ * hop the filter path opens. Keyed by WHAT the search selects, never by user id:
+ * the link search carries no projects predicate
+ * (WC-2026-12-30-link-targets-not-project-scoped), so users of DIFFERENT projects
+ * with no dd478 list on the section share one list, and a user whose dd478 list
+ * names it gets their own. The `projects` reach ({@link DatalistReach}) renders the
+ * projects predicate, so its lists are keyed apart from the link ones wherever the
+ * two statements differ. No second statement of the ACL rules exists to drift from
+ * the assembler's.
  */
 function datalistCacheKey(
 	componentTipo: string,
@@ -780,9 +798,41 @@ interface TargetStatement {
 }
 
 /**
+ * WHO an option list is built for, which decides how far its search reaches:
+ *
+ * - `link` (every door's default) — a reader of the component: the search runs
+ *   through a LINK FLOOR (security/frontier_scope.ts asLinkFloor), so the
+ *   caller's PROJECTS do not narrow it; their dd478 list, the Users rule and a
+ *   preset's owner still do (WC-2026-12-30-link-targets-not-project-scoped).
+ * - `projects` — a list that LEAVES the installation (the option labels sent to
+ *   an external AI, src/ai/identify/vision.ts): the caller's projects narrow it
+ *   as well, exactly as before the ruling, which left the egress limits alone.
+ *
+ * A server-side argument of the door, never read from a request.
+ */
+export type DatalistReach = 'link' | 'projects';
+
+/**
+ * The floor of an option search. Its FILTER is server config (ontology
+ * fixed_filter / filtered_by_search; a `component_data` value only fills `q`), so
+ * its path pairs are always on the floor. Through a link the floor is a LINK floor:
+ * the assembler then lifts the projects predicate on the main alias and on every
+ * hop of that filter — a hop limited by the reader's projects would hide options
+ * from one reader and not from another, and no reader can use the hop as an oracle
+ * because none can author or change the filter. dd478 still binds every hop.
+ */
+function optionSearchFloor(
+	filterGroup: Record<string, unknown> | undefined,
+	reach: DatalistReach,
+): ReadonlySet<string> | undefined {
+	const floor = filterGroup === undefined ? undefined : filterReadFloor(filterGroup);
+	return reach === 'link' ? asLinkFloor(floor) : floor;
+}
+
+/**
  * THE ONE ENUMERATION of a target section (PHP get_list_of_values →
- * search::get_instance, limit 0 = all): the real option search, scoped by the
- * request PRINCIPAL — projects filter + dd478 allow-list (PHP COMP-01) — read
+ * search::get_instance, limit 0 = all): the real option search, run for the
+ * request PRINCIPAL at the given {@link DatalistReach} — the principal is read
  * from the request context at call time, the same ALS source the label-ddo
  * filter of this very build reads (never a parameter that could disagree with
  * it). No principal = internal/system caller → unscoped (the assembler's
@@ -795,6 +845,7 @@ async function buildTargetStatement(
 	filterGroup: Record<string, unknown> | undefined,
 	limit: number | 'all',
 	principal: Principal | undefined,
+	reach: DatalistReach,
 ): Promise<SearchStatement> {
 	const { sanitizeClientSqo } = await import('../concepts/sqo.ts');
 	const { buildSearchSql } = await import('../search/sql_assembler.ts');
@@ -807,9 +858,10 @@ async function buildTargetStatement(
 	// for the probe), never squeezed through the client ceiling (a small
 	// DEDALO_SEARCH_CLIENT_MAX_LIMIT would silently under-count a probe).
 	sqo.limit = limit;
+	const readFloor = optionSearchFloor(filterGroup, reach);
 	return buildSearchSql(sqo, {
 		...(principal === undefined ? {} : { principal }),
-		...(filterGroup === undefined ? {} : { readFloor: filterReadFloor(filterGroup) }),
+		...(readFloor === undefined ? {} : { readFloor }),
 		idsOnly: true,
 		includeRootUser: true,
 	});
@@ -819,6 +871,7 @@ async function buildTargetStatement(
 async function buildTargetStatements(
 	sources: DatalistSources,
 	principal: Principal | undefined,
+	reach: DatalistReach,
 ): Promise<TargetStatement[]> {
 	const { searchStatementFingerprint } = await import('../search/search_statement.ts');
 	const statements: TargetStatement[] = [];
@@ -832,6 +885,7 @@ async function buildTargetStatements(
 			sources.filterGroup,
 			'all',
 			principal,
+			reach,
 		);
 		statements.push({
 			targetSection,
@@ -873,6 +927,7 @@ export async function probeDatalistSize(
 	owner: DatalistOwner,
 	lang: string,
 	limit: number,
+	reach: DatalistReach = 'link',
 ): Promise<number> {
 	if (limit <= 0) return 0;
 	// A model-sourced list is small by construction and cheap to build: count it.
@@ -880,7 +935,7 @@ export async function probeDatalistSize(
 	if (modelSource !== null) return Math.min((await modelSource.options(lang)).length, limit);
 	const sources = await resolveDatalistSources(componentTipo, componentProperties, owner, lang);
 	const principal = currentPrincipal();
-	const statements = await buildTargetStatements(sources, principal);
+	const statements = await buildTargetStatements(sources, principal, reach);
 	// A list already built is already paid for — count it rather than re-probe.
 	// SAME key as getDatalist — the doc-block on resolveDatalistSources is the
 	// contract: probe and build must never disagree about what the options ARE.
@@ -899,6 +954,7 @@ export async function probeDatalistSize(
 			sources.filterGroup,
 			limit - found,
 			principal,
+			reach,
 		);
 		found += (await runOptionSearch(capped)).length;
 	}
@@ -918,13 +974,21 @@ export async function getDatalist(
 	owner: DatalistOwner,
 	lang: string,
 	memoOwner?: object,
+	reach: DatalistReach = 'link',
 ): Promise<ComponentDatalistItem[]> {
 	// The model's OWN option source wins (descriptor `datalistSource`): for
 	// component_select_lang that is the project languages — the node's sqo
 	// names lg1, whose generic enumeration is every language record there is.
 	const modelSource = await modelDatalistSource(componentTipo);
 	if (modelSource !== null) return modelSource.options(lang);
-	return getTargetSectionDatalist(componentTipo, componentProperties, owner, lang, memoOwner);
+	return getTargetSectionDatalist(
+		componentTipo,
+		componentProperties,
+		owner,
+		lang,
+		memoOwner,
+		reach,
+	);
 }
 
 /**
@@ -1063,11 +1127,13 @@ export async function datalistLabelLang(): Promise<string> {
  * `storedLocators` is the value the door is about to hand the client (read:
  * the stored data; echoes: the saved / echoed entries).
  *
- * The GENERIC source's own completion (owner ruling C6): every stored locator
- * absent from the list whose target row still exists is appended as an opaque
- * `restricted` entry ({@link DatalistItem.restricted}); a stored locator whose
- * row is gone gets nothing (PHP). A model-declared source completes through its
- * own `editGuard` instead (its stored values are not record locators).
+ * The GENERIC source's own completion (owner ruling C6, narrowed 2026-12-30 —
+ * {@link storedPickEntries}): every stored locator absent from the list whose
+ * target row still exists is appended after the options — with its REAL label
+ * when the link shows it, else as an opaque `restricted` entry
+ * ({@link DatalistItem.restricted}); a stored locator whose row is gone gets
+ * nothing (PHP). A model-declared source completes through its own `editGuard`
+ * instead (its stored values are not record locators).
  */
 export async function getEditDatalist(
 	componentTipo: string,
@@ -1081,10 +1147,14 @@ export async function getEditDatalist(
 	const datalist = await getDatalist(componentTipo, componentProperties, owner, lang, memoOwner);
 	const modelSource = await modelDatalistSource(componentTipo);
 	if (modelSource === null) {
-		// The generic completion marks STORED picks only ({@link DatalistCompletion}).
-		return completion === 'stored'
-			? appendRestrictedEntries(datalist as DatalistItem[], storedLocators)
-			: datalist;
+		// The generic completion covers STORED picks only ({@link DatalistCompletion}).
+		if (completion !== 'stored') return datalist;
+		const entries = await storedPickEntries(
+			{ componentTipo, componentProperties, owner, lang, memoOwner },
+			datalist as DatalistItem[],
+			storedLocators,
+		);
+		return entries.length === 0 ? datalist : [...datalist, ...entries];
 	}
 	if (modelSource.editGuard === undefined) return datalist;
 	return modelSource.editGuard(datalist, storedLocators);
@@ -1129,12 +1199,12 @@ function pickedPositions(
 
 /**
  * The stored locators a built list does NOT carry whose target row still
- * exists — the ones C6 marks. Matched by the locator law (section_tipo +
+ * exists — the ones C6 never hides. Matched by the locator law (section_tipo +
  * section_id, loose id); a locator without a usable address, a duplicate, or
  * one whose row is gone (deleted target: PHP's blank) is skipped. INT ids out
  * (WC-2026-08-10-section-id-int-canonical).
  */
-async function restrictedStoredLocators(
+async function absentStoredPicks(
 	datalist: readonly DatalistItem[],
 	storedLocators: readonly unknown[],
 ): Promise<{ section_tipo: string; section_id: number }[]> {
@@ -1162,24 +1232,91 @@ function storedAddressOf(stored: unknown): { section_tipo: string; section_id: n
 	return { section_tipo: stored.section_tipo, section_id: sectionId };
 }
 
-/** The C6 opaque entries, appended AFTER the built options in stored order. */
-async function appendRestrictedEntries(
-	datalist: DatalistItem[],
+/** The component whose list a record's stored picks are completed against. */
+interface StoredPickContext {
+	componentTipo: string;
+	componentProperties: unknown;
+	owner: DatalistOwner;
+	lang: string;
+	memoOwner: object | undefined;
+}
+
+/**
+ * ONE ENTRY PER STORED PICK THE LIST LACKS ({@link absentStoredPicks}), in stored
+ * order — what the edit datalist appends and the list value labels (owner ruling
+ * C6, narrowed by WC-2026-12-30-link-targets-not-project-scoped):
+ *  - the link SHOWS it ({@link linkShowsStoredPick}) → the option itself, with the
+ *    label and hide values the list would have given it. It is out of the OFFER
+ *    (a record-resolved filter, the Users rule, a preset's owner), not out of
+ *    sight: a link the reader holds resolves what is stored in it;
+ *  - otherwise → the opaque `restricted` entry.
+ */
+async function storedPickEntries(
+	context: StoredPickContext,
+	datalist: readonly DatalistItem[],
 	storedLocators: readonly unknown[],
 ): Promise<DatalistItem[]> {
-	const restricted = await restrictedStoredLocators(datalist, storedLocators);
-	if (restricted.length === 0) return datalist;
-	const label = await restrictedLabel();
-	return [
-		...datalist,
-		...restricted.map((address) => ({
-			value: address,
-			label,
-			section_id: address.section_id,
-			hide: [],
-			restricted: true as const,
-		})),
-	];
+	const absent = await absentStoredPicks(datalist, storedLocators);
+	if (absent.length === 0) return [];
+	const { sources } = await emissionListing(
+		context.componentTipo,
+		context.componentProperties,
+		context.owner,
+		context.lang,
+		context.memoOwner,
+		'link',
+	);
+	const marker = await restrictedLabel();
+	const entries: DatalistItem[] = [];
+	for (const address of absent) {
+		entries.push(
+			(await linkShowsStoredPick(sources, address))
+				? await shownStoredPick(address, sources, context.lang)
+				: restrictedEntry(address, marker),
+		);
+	}
+	return entries;
+}
+
+/**
+ * Does the link show this stored pick? Only a target in one of the sections the
+ * component's config NAMES (a stray locator elsewhere is no value of this link),
+ * and only when the reader's dd478 list does not withhold it
+ * (security/record_scope.ts linkTargetVisible — projects never do). No principal =
+ * an internal resolution = no record question.
+ */
+async function linkShowsStoredPick(
+	sources: DatalistSources,
+	address: { section_tipo: string; section_id: number },
+): Promise<boolean> {
+	if (!sources.targetSections.includes(address.section_tipo)) return false;
+	const principal = currentPrincipal();
+	if (principal === undefined) return true;
+	return linkTargetVisible(principal, address.section_tipo, address.section_id);
+}
+
+/** A shown stored pick as the option the list would have built for it. */
+async function shownStoredPick(
+	address: { section_tipo: string; section_id: number },
+	sources: DatalistSources,
+	lang: string,
+): Promise<DatalistItem> {
+	const table = (await getMatrixTableFromTipo(address.section_tipo)) as string;
+	return buildDatalistItem(table, address.section_tipo, address.section_id, sources, lang);
+}
+
+/** The C6 opaque entry of a stored pick the reader may not see. */
+function restrictedEntry(
+	address: { section_tipo: string; section_id: number },
+	label: string,
+): DatalistItem {
+	return {
+		value: address,
+		label,
+		section_id: address.section_id,
+		hide: [],
+		restricted: true as const,
+	};
 }
 
 /**
@@ -1235,13 +1372,14 @@ async function resolveDatalistListing(
 	componentProperties: unknown,
 	owner: DatalistOwner,
 	lang: string,
+	reach: DatalistReach,
 ): Promise<DatalistListing> {
 	// Captured BEFORE the ontology reads that shape the key and the list (RCD-45)
 	// — and the target records it lists (RCX-271 class: both channels).
 	const generations = currentDerivedGenerations();
 	const clearEpoch = datalistClearEpoch;
 	const sources = await resolveDatalistSources(componentTipo, componentProperties, owner, lang);
-	const statements = await buildTargetStatements(sources, currentPrincipal());
+	const statements = await buildTargetStatements(sources, currentPrincipal(), reach);
 	// Owner section is part of the key — see the datalistCache doc-block: the
 	// sqo target can resolve from the CALLER, so the same component tipo means
 	// a different option list per owner section. The label set and the
@@ -1268,11 +1406,13 @@ async function emissionListing(
 	owner: DatalistOwner,
 	lang: string,
 	memoOwner: object | undefined,
+	reach: DatalistReach,
 ): Promise<DatalistListing> {
-	const resolve = () => resolveDatalistListing(componentTipo, componentProperties, owner, lang);
+	const resolve = () =>
+		resolveDatalistListing(componentTipo, componentProperties, owner, lang, reach);
 	if (memoOwner === undefined) return resolve();
 	const record = declaresRecordFilter(componentProperties) ? String(owner.section_id) : '';
-	const key = JSON.stringify([componentTipo, owner.section_tipo, lang, record]);
+	const key = JSON.stringify([componentTipo, owner.section_tipo, lang, record, reach]);
 	const shared = await memoizedForOwner(memoOwner, `datalist.listing\u0000${key}`, resolve);
 	// a read's own properties override is another object: it never answers for the ontology's
 	return shared.properties === componentProperties ? shared : resolve();
@@ -1280,16 +1420,17 @@ async function emissionListing(
 
 /**
  * The GENERIC option list — every record of the request_config target
- * section(s) the caller may see, narrowed by the record-resolved filter.
- * Private: reached only through getDatalist, after the model's own source was
- * consulted.
+ * section(s) the caller is offered at this {@link DatalistReach}, narrowed by the
+ * record-resolved filter. Private: reached only through getDatalist, after the
+ * model's own source was consulted.
  */
 async function getTargetSectionDatalist(
 	componentTipo: string,
 	componentProperties: unknown,
 	owner: DatalistOwner,
 	lang: string,
-	memoOwner?: object,
+	memoOwner: object | undefined,
+	reach: DatalistReach,
 ): Promise<DatalistItem[]> {
 	const { generations, clearEpoch, sources, statements, cacheKey } = await emissionListing(
 		componentTipo,
@@ -1297,6 +1438,7 @@ async function getTargetSectionDatalist(
 		owner,
 		lang,
 		memoOwner,
+		reach,
 	);
 	const cached = datalistCache.get(cacheKey);
 	if (cached !== undefined) return cached;
@@ -1469,8 +1611,10 @@ async function targetRecordExists(targetSection: string, targetId: number): Prom
 }
 
 /**
- * What a flat cell or a tree label shows for a STORED target the reader may not
- * open (owner ruling C6): the `restricted` marker, so "withheld" never reads as
+ * What a flat cell or a tree label shows for a STORED target its caller found the
+ * reader may not see (owner ruling C6; since WC-2026-12-30-link-targets-not-project-scoped
+ * that is a target the reader's dd478 list withholds, never one of another project —
+ * the callers ask linkTargetVisible): the `restricted` marker, so "withheld" never reads as
  * "nothing recorded". Null = blank, as before, when the target row is gone — or the
  * stored id never named one (padded digits on a local section, RDA-582).
  */
@@ -1484,18 +1628,60 @@ export async function withheldTargetLabel(
 	return gone ? null : restrictedLabel();
 }
 
+/**
+ * May an interactive reader see the label of one stored target? (SEC7-085, as the
+ * owner ruling 2026-12-30 leaves it — WC-2026-12-30-link-targets-not-project-scoped.)
+ *
+ * THE GRANTS follow the edit portal, which serves the children its curator-written
+ * config names at the subdatum floor (owner decision D3; resolve/relation_list.ts
+ * canCrossInteractiveTarget is the flat reader's same rule): a label component the
+ * link's own config NAMES (`named`) asks no grant on the target section nor on the
+ * component — holding the link is the grant. A label the config does not name (an
+ * implicit, ontology-derived one) still needs both, as before.
+ *
+ * THE RECORD: the reader's dd478 list alone (linkTargetVisible); their projects no
+ * longer withhold a label. A target that exists but is not shown is `restrict` (the
+ * marker); one that is gone, or in a section the reader has no way into, is `skip`.
+ */
 async function checkLocatorLabelAccess(
 	principal: NonNullable<ReturnType<typeof currentPrincipal>>,
 	targetSection: string,
 	targetId: number,
 	labelTipo: string,
+	named: boolean,
 ): Promise<'allow' | 'restrict' | 'skip'> {
-	const sectionOk = (await getSectionPermissions(principal, targetSection)) >= 1;
-	if (!sectionOk) return 'skip';
-	const recordOk = await storedTargetInScope(principal, targetSection, targetId);
-	const labelOk = recordOk && (await ddoIsAuthorized(principal, targetSection, labelTipo));
-	if (labelOk) return 'allow';
+	if (!named && (await getSectionPermissions(principal, targetSection)) < 1) return 'skip';
+	if (await targetLabelReadable(principal, targetSection, targetId, labelTipo, named)) {
+		return 'allow';
+	}
 	return (await targetRecordExists(targetSection, targetId)) ? 'restrict' : 'skip';
+}
+
+/** The record is one the principal's link may show, and its label field is the link's own (`named`) or granted. */
+async function targetLabelReadable(
+	principal: NonNullable<ReturnType<typeof currentPrincipal>>,
+	targetSection: string,
+	targetId: number,
+	labelTipo: string,
+	named: boolean,
+): Promise<boolean> {
+	if (!(await linkTargetVisible(principal, targetSection, targetId))) return false;
+	return named || ddoIsAuthorized(principal, targetSection, labelTipo);
+}
+
+/** Does the component's own config name the label field — asked only for an interactive caller. */
+async function labelNamedForCaller(
+	principal: ReturnType<typeof currentPrincipal>,
+	componentTipo: string,
+	labelTipo: string,
+): Promise<boolean> {
+	return principal !== undefined && ownConfigNames(componentTipo, labelTipo);
+}
+
+/** Does the component's OWN (curator-written) request_config name this ddo? */
+async function ownConfigNames(componentTipo: string, ddoTipo: string): Promise<boolean> {
+	const { rawDdos } = await resolveOwnConfigMap(componentTipo);
+	return rawDdos?.some((ddo) => ddo?.tipo === ddoTipo) ?? false;
 }
 
 async function readThesaurusTermLabel(
@@ -1585,19 +1771,21 @@ export async function resolveLocatorLabels(
 
 	const labels: string[] = [];
 	const principal = termOpts.frontier === undefined ? currentPrincipal() : undefined;
+	const named = await labelNamedForCaller(principal, componentTipo, labelDdo.tipo);
 	for (const locator of storedLocators) {
 		const targetSection = String(locator.section_tipo ?? '');
 		const targetId = canonicalizeStoredSectionId(locator.section_id);
 		// a remote id of an external service names no row a label could be read from
 		if (targetSection === '' || typeof targetId !== 'number') continue;
-		// SEC7-085: interactive callers without an explicit export frontier must
-		// still enforce target section grant, component grant, and record scope.
+		// SEC7-085: an interactive caller (no export frontier) is judged per target
+		// — see checkLocatorLabelAccess for which grants and which record rule.
 		if (principal !== undefined) {
 			const access = await checkLocatorLabelAccess(
 				principal,
 				targetSection,
 				targetId,
 				labelDdo.tipo,
+				named,
 			);
 			if (access === 'restrict') {
 				labels.push(await restrictedLabel());
@@ -1622,9 +1810,10 @@ export async function resolveLocatorLabels(
 /**
  * The label strings for a component's STORED locators (PHP get_list_value):
  * datalist entries matching the stored locators, in datalist (label) order —
- * then, for each stored locator the list lacks whose target row exists, the
+ * then, for each stored locator the list lacks whose target row exists, its
+ * {@link storedPickEntries} label: the real one when the link shows it, else the
  * `restricted` marker (owner ruling C6; PHP showed nothing). A stored locator
- * whose row is gone stays blank.
+ * whose row is gone stays blank ({@link lackingPickLabels}).
  */
 export async function getRelationListValue(
 	componentTipo: string,
@@ -1642,8 +1831,27 @@ export async function getRelationListValue(
 	const labels = pickedPositions(datalist, storedLocators).map(
 		(position) => (datalist[position] as ComponentDatalistItem).label,
 	);
-	const restricted = await restrictedStoredLocators(datalist as DatalistItem[], storedLocators);
-	if (restricted.length === 0) return labels;
-	const label = await restrictedLabel();
-	return [...labels, ...restricted.map(() => label)];
+	const context = { componentTipo, componentProperties, owner, lang, memoOwner };
+	const lacking = await lackingPickLabels(context, datalist as DatalistItem[], storedLocators);
+	return lacking.length === 0 ? labels : [...labels, ...lacking];
+}
+
+/**
+ * The labels of the stored picks a list lacks, in stored order. The generic list:
+ * {@link storedPickEntries}. A model-sourced list (select_lang) keeps the marker
+ * for every one: its options are not the target section's records.
+ */
+async function lackingPickLabels(
+	context: StoredPickContext,
+	datalist: readonly DatalistItem[],
+	storedLocators: readonly unknown[],
+): Promise<string[]> {
+	if ((await modelDatalistSource(context.componentTipo)) === null) {
+		const entries = await storedPickEntries(context, datalist, storedLocators);
+		return entries.map((entry) => entry.label);
+	}
+	const lacking = await absentStoredPicks(datalist, storedLocators);
+	if (lacking.length === 0) return [];
+	const marker = await restrictedLabel();
+	return lacking.map(() => marker);
 }

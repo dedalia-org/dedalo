@@ -51,3 +51,7 @@ stays silent; an export drops the target (its frontier accounts for it). Gates: 
 
 This law is the relation CELL's. A component_info widget shows every linked record to whoever may read
 the component_info: WC-2026-12-24-info-widgets-show-everything.
+
+## Addendum 2026-12-30 — link targets are not limited by projects
+
+"The target record in the reader's scope" is now the reader's `dd478` list alone. See `WC-2026-12-30-link-targets-not-project-scoped`.

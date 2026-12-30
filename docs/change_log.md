@@ -17,6 +17,20 @@ Merged since the last release; these ship with the next one.
 
 ### For users
 
+#### Changed
+
+- **A link shows, finds and sets records of any project.**
+
+    A user limited to some projects saw *(restricted)* in a portal when a value came from a record of another project. The portal search and the option lists left those records out, so they could not be chosen.
+
+    Now whoever can use a portal, a select, a radio button or a check box sees its values and can search and set any of them. The same holds when you search a section by the fields a portal shows, and when you export those fields.
+
+    Projects still decide which records you can open and edit: the pencil does not appear on a linked record you cannot open. The section list opened by a portal's link button also keeps to your projects; use the portal search to find the rest.
+
+    **For administrators:** the list of allowed records of a user ([component_filter_records](./core/components/component_filter_records.md)) is now a firm limit. A record it leaves out is never shown, found or set through a link, also when the user is an administrator. A stored link to such a record is kept.
+
+    Wire contract: `WC-2026-12-30-link-targets-not-project-scoped`.
+
 #### Fixed
 
 - **A record is found by its own title when a word of it starts with a sign and holds stars.**
@@ -121,7 +135,7 @@ Merged since the last release; these ship with the next one.
 
     Wire contract: `WC-2026-12-28-rdf-typed-resource-base-iri`.
 
-??? note "Wire contract — 7 entries"
+??? note "Wire contract — 8 entries"
 
     - `WC-2026-12-28-empty-ddo-map-reported`
     - `WC-2026-12-28-maintenance-tool-stores-widget`
@@ -130,6 +144,7 @@ Merged since the last release; these ship with the next one.
     - `WC-2026-12-28-rdf-relation-list-service-filter`
     - `WC-2026-12-28-rdf-typed-resource-base-iri`
     - `WC-2026-12-29-one-machine-install-steps`
+    - `WC-2026-12-30-link-targets-not-project-scoped`
 
 ## 7.0.0-rc.1 — 2026-12-27
 

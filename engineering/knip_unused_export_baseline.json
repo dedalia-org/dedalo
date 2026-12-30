@@ -159,9 +159,9 @@
 		"src/core/concepts/request_config.ts": 4,
 		"src/core/concepts/rqo.ts": 7,
 		"src/core/concepts/scalar_bounds.ts": 2,
-		"src/core/concepts/section.ts": 12,
+		"src/core/concepts/section.ts": 10,
 		"src/core/concepts/section_id.ts": 2,
-		"src/core/concepts/sqo.ts": 16,
+		"src/core/concepts/sqo.ts": 15,
 		"src/core/concepts/subdatum.ts": 3,
 		"src/core/db/backend_cancel.ts": 1,
 		"src/core/db/batched_prune.ts": 2,
@@ -527,7 +527,6 @@
 		"src/core/relations/filter_projects.ts": 7,
 		"src/core/relations/locator_source.ts": 1,
 		"src/core/relations/models/portal.ts": 1,
-		"src/core/relations/nested_admission.ts": 1,
 		"src/core/relations/order_locators.ts": 4,
 		"src/core/relations/parent.ts": 3,
 		"src/core/relations/registry.ts": 1,
@@ -905,8 +904,8 @@
 		"tools/tool_upload/server/staged_json.ts": 1
 	},
 	"summary": {
-		"files": 901,
-		"total": 3833
+		"files": 900,
+		"total": 3829
 	},
 	"fingerprints": {
 		"src/ai/agent/anthropic_provider.ts": [
@@ -1808,20 +1807,17 @@
 			"exports:GROUPER_MODELS",
 			"exports:GROUPER_MODEL_ALIASES",
 			"exports:LIST_DEFINITION_MODELS",
-			"exports:LOG_SECTION_POLICY",
 			"exports:TIME_MACHINE_MATRIX_ID_TIPO",
 			"exports:TIME_MACHINE_SECTION_ID_TIPO",
 			"exports:TIME_MACHINE_SORTABLE_TIPOS",
 			"exports:TIME_MACHINE_WHEN_TIPO",
-			"exports:traversalRecurses",
-			"types:LogSectionPolicy"
+			"exports:traversalRecurses"
 		],
 		"src/core/concepts/section_id.ts": [
 			"exports:SECTION_ID_ADDRESS_SQL_PATTERN",
 			"exports:resetSectionIdCoercionStateForTests"
 		],
 		"src/core/concepts/sqo.ts": [
-			"exports:SERVER_ONLY_SQO_KEYS",
 			"exports:assertReferencedByTree",
 			"exports:assertReferencesTree",
 			"exports:clampClientOffset",
@@ -3967,7 +3963,6 @@
 		],
 		"src/core/relations/locator_source.ts": ["exports:storedLocatorSlice"],
 		"src/core/relations/models/portal.ts": ["exports:ownConfigSectionTipo"],
-		"src/core/relations/nested_admission.ts": ["exports:serverDerivesAt"],
 		"src/core/relations/order_locators.ts": [
 			"exports:normalizeDirection",
 			"exports:orderLocatorsByDeclaredColumns",

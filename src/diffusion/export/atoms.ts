@@ -60,6 +60,16 @@
  * order), and for dedalo_raw by the SAME walk in its media-only, STRICT-
  * frontier mode (`collectRawMediaAddresses`): no second mirror of the reads.
  *
+ * Links (owner ruling 2026-12-30, WC-2026-12-30-link-targets-not-project-scoped;
+ * link_reach.ts): the walk carries the LINK it is expanding (the declared hops,
+ * then each fan-out level), so a record outside the caller's projects is
+ * crossed for the fields a link on that path shows — the Users section and
+ * private presets still refuse it, and a target only the caller's dd478 list
+ * keeps back is ONE opaque `restricted` marker in its place (emitWithheldAtom). Never in the strict
+ * walk (dedalo_raw media), the parents chain, the calculated `#references`,
+ * nor for a computed inverse; a nested cell read (relation_list) names no link
+ * and keeps the display law.
+ *
  * Byte-parity notes (pinned by test/parity/tool_export_breakdown_differential):
  * - empty/null leaf values are SKIPPED (no atom) — the PHP empty() rule;
  * - segments use the RUNTIME owner section (PHP instantiates every component
@@ -78,6 +88,7 @@ import { isMediaModel } from '../../core/concepts/media.ts';
 import { canonicalizeStoredSectionId, isSectionId } from '../../core/concepts/section_id.ts';
 import { dataframeEntryMatches } from '../../core/concepts/subdatum.ts';
 import { DedaloError } from '../../core/errors/dedalo_error.ts';
+import { getLabels } from '../../core/labels/catalog.ts';
 import { resolveDataTipo } from '../../core/ontology/alias.ts';
 import {
 	getAncestorSectionTipo,
@@ -108,8 +119,9 @@ import {
 	resolveCellItems,
 	resolveCellValue,
 } from '../../core/resolve/relation_list.ts';
-import { runWithRequestLangs } from '../../core/resolve/request_lang.ts';
+import { currentApplicationLang, runWithRequestLangs } from '../../core/resolve/request_lang.ts';
 import type { RawConfigDdo } from '../../core/section/list_definitions/section_list.ts';
+import { noteFrontierRefusal } from '../../core/security/frontier_scope.ts';
 import { isFrameWithheld } from '../../core/security/permissions.ts';
 import { currentPrincipal } from '../../core/security/request_context.ts';
 import { getTermByLocator } from '../../core/ts_object/term_resolver.ts';
@@ -117,6 +129,7 @@ import type { FieldPlan } from '../plan/types.ts';
 import type { ExportAtomRun, ExportCrossingReach } from '../resolve/resolver.ts';
 import {
 	createExportAtomRun,
+	exportCrossingAllowed,
 	exportCrossRecord,
 	exportExistenceOnly,
 	exportImplicitChildAllowed,
@@ -134,6 +147,7 @@ import {
 	joinExportAtoms,
 	joinExportAtomsMirrored,
 } from './join_atoms.ts';
+import { type ExportLink, exportLink } from './link_reach.ts';
 import { chargeRecordOutput, chargeWalkNode, PATH_NODE_CHARS } from './record_bound.ts';
 
 /** PHP export_value records_separator — the depth-0 records glue, and the
@@ -337,7 +351,10 @@ export function createExportRun(
 			// every internal user of this walk is byte-unchanged.
 			frontier: {
 				// `reads` null = the cell cannot name what it reads there → the
-				// full law; a list = the display carve-out may apply (D4).
+				// full law; a list = the display carve-out may apply (D4). A cell
+				// names no LINK (relation_list.ts crossRecord carries none), so the
+				// link rule of 2026-12-30 is not asked here: only the fan-out and
+				// the declared hops ask it.
 				crossRecord: (sectionTipo, sectionId, reads, frames) =>
 					exportCrossRecord(
 						atoms,
@@ -386,6 +403,19 @@ async function nonDataframeTipos(tipos: readonly string[]): Promise<string[]> {
  * Null when the target has no hierarchy (no component_relation_parent / no
  * parents) — the caller emits NOTHING, not an empty column (PHP rule).
  */
+async function permittedParentsChain(
+	run: ExportRun,
+	sectionTipo: string,
+	sectionId: number | string,
+	lang: string,
+): Promise<string | null> {
+	// A target the walk crossed only through a link (or the display) has no
+	// chain: the chain reads the target's PARENT relation, which neither shows.
+	if (await parentsChainWithheld(run, sectionTipo, sectionId)) return null;
+	return resolveParentsChain(run, sectionTipo, sectionId, lang);
+}
+
+/** The chain of a target the caller may cross under the full record law (memoized per run). */
 async function resolveParentsChain(
 	run: ExportRun,
 	sectionTipo: string,
@@ -421,6 +451,34 @@ async function resolveParentsChain(
 	const chain = parts.length > 0 ? parts.join(PARENTS_SEPARATOR) : null;
 	setBoundedRunMemo(run.parentsChains, cacheKey, chain, run.atoms.cacheLimit);
 	return chain;
+}
+
+/**
+ * Is the parents chain of this target withheld? Yes when the caller could not
+ * cross the target under the FULL record law (security review 2026-12-30): its
+ * values were exported through a link, and its hierarchy is not one of them.
+ * The omission is noted, so the export is flagged narrowed — never a silent
+ * short column. A target in the caller's scope (and every unscoped run) keeps
+ * its chain.
+ */
+async function parentsChainWithheld(
+	run: ExportRun,
+	sectionTipo: string,
+	sectionId: number | string,
+): Promise<boolean> {
+	if (await exportCrossingAllowed(run.atoms, sectionTipo, sectionId, undefined)) return false;
+	const scope = run.atoms.frontier;
+	if (scope !== undefined) {
+		noteFrontierRefusal(scope, {
+			// this walk is the export's own (grid.ts sets the run's scope): its surface is fixed
+			surface: 'export',
+			door: scope.door,
+			sectionTipo,
+			sectionId,
+			key: 'record',
+		});
+	}
+	return true;
 }
 
 /** The sub_id of the WC-049 parents column (grid_value atoms + the value-format
@@ -752,6 +810,14 @@ interface WalkContext {
 	/** The relation expansions on the CURRENT recursion path — a data cycle
 	 * (A → B → A through the same component) stops instead of spinning. */
 	trail: Set<string>;
+	/**
+	 * The LINK the fan-out is expanding (link_reach.ts; owner ruling 2026-12-30):
+	 * the relation whose targets are being read, with the path that reached it.
+	 * A record outside the reader's projects is crossed for the fields a link on
+	 * this path shows. Absent: no link rule (a strict walk, the calculated
+	 * `#references`).
+	 */
+	link?: ExportLink;
 }
 
 /**
@@ -1138,6 +1204,8 @@ async function walkFieldAtoms(
 		sectionTipo,
 		sectionId,
 		mode.mediaOnly || mode.strict ? 'skip' : 'address',
+		// a strict walk (the dedalo_raw media walk) lifts nothing through a link
+		!mode.strict,
 	);
 	const compact = mode.compact && (await compactApplies(field));
 
@@ -1173,41 +1241,7 @@ async function walkFieldAtoms(
 			});
 		}
 
-		if (event.locators !== undefined && storesRelationLocators(event.step.model)) {
-			const locators: FanOutLocator[] = event.locators;
-			if (compact) {
-				await emitCompactCells(
-					ctx,
-					event.step,
-					event.ownerSectionTipo,
-					event.ownerSectionId,
-					locators,
-					segments,
-				);
-				continue;
-			}
-			// Relation leaf: fan out into its children per locator target (PHP
-			// get_export_value foreach data → ddo children). The OWNER is the
-			// record holding the leaf's data (dataframe slots live there).
-			ctx.trail.add(trailKey(event.ownerSectionTipo, event.ownerSectionId, event.step.tipo));
-			await fanOutRelation(
-				ctx,
-				event.step.tipo,
-				event.ownerSectionTipo,
-				event.ownerSectionId,
-				locators,
-				segments,
-				0,
-			);
-			ctx.trail.clear();
-			if (
-				ctx.mode.references &&
-				(await componentHasCalculatedLocators(event.step.tipo, event.step.model))
-			) {
-				await emitReferencesAtoms(ctx, event, segments);
-			}
-			continue;
-		}
+		if (await emitRelationEvent(ctx, event, segments, compact)) continue;
 
 		// Literal leaf: the component's flat value at the owner record.
 		await emitPlainAtom(
@@ -1221,6 +1255,74 @@ async function walkFieldAtoms(
 	}
 
 	return ctx.atoms;
+}
+
+/** One leaf event of the declared chain (resolver.ts resolveRecordAtoms). */
+type LeafEvent = Awaited<ReturnType<typeof resolveRecordAtoms>>[number];
+
+/**
+ * The atoms of an event that is NOT a literal leaf: a declared hop stopped at a
+ * withheld target (its marker), or a relation leaf (its fan-out). False = the
+ * event is a literal leaf, the caller's to emit.
+ */
+async function emitRelationEvent(
+	ctx: WalkContext,
+	event: LeafEvent,
+	segments: ExportSegment[],
+	compact: boolean,
+): Promise<boolean> {
+	if (event.withheldAt !== undefined) {
+		await emitWithheldHop(ctx, event, event.withheldAt, segments);
+		return true;
+	}
+	if (event.locators === undefined || !storesRelationLocators(event.step.model)) return false;
+	await emitRelationLeaf(ctx, event, event.locators, segments, compact);
+	return true;
+}
+
+/**
+ * The declared path stopped at a target the reader's dd478 list keeps back: the
+ * column's own cell shows the marker at that locator's position, and nothing of
+ * the target (its id included) is carried.
+ */
+async function emitWithheldHop(
+	ctx: WalkContext,
+	event: LeafEvent,
+	withheldAt: number,
+	segments: ExportSegment[],
+): Promise<void> {
+	const stoppedAt = event.hopOwners.length;
+	const stopped = segments[stoppedAt];
+	if (stopped !== undefined) segments[stoppedAt] = { ...stopped, item_index: withheldAt };
+	await pushWithheldAtom(ctx, event.step.model, segments);
+}
+
+/**
+ * A relation leaf: its compact cells, or its fan-out into its children per
+ * locator target (PHP get_export_value foreach data → ddo children) and, when
+ * asked, its calculated `#references`. The OWNER is the record holding the
+ * leaf's data (dataframe slots live there).
+ */
+async function emitRelationLeaf(
+	ctx: WalkContext,
+	event: LeafEvent,
+	locators: FanOutLocator[],
+	segments: ExportSegment[],
+	compact: boolean,
+): Promise<void> {
+	const { step, ownerSectionTipo, ownerSectionId } = event;
+	// the fan-out continues from the leaf's own link (compact cells too)
+	ctx.link = event.link;
+	if (compact) {
+		await emitCompactCells(ctx, step, ownerSectionTipo, ownerSectionId, locators, segments);
+		return;
+	}
+	ctx.trail.add(trailKey(ownerSectionTipo, ownerSectionId, step.tipo));
+	await fanOutRelation(ctx, step.tipo, ownerSectionTipo, ownerSectionId, locators, segments, 0);
+	ctx.trail.clear();
+	if (ctx.mode.references && (await componentHasCalculatedLocators(step.tipo, step.model))) {
+		await emitReferencesAtoms(ctx, event, segments);
+	}
 }
 
 /**
@@ -1285,6 +1387,9 @@ async function emitReferencesAtoms(
 	const referencesCtx: WalkContext = {
 		...ctx,
 		run: referencesRun,
+		// CALCULATED relations are derived, not a link the reader was shown through:
+		// they keep the full record rule (and the display), as before.
+		link: undefined,
 		mode: { ...ctx.mode, parents: 'none', references: false },
 		trail: new Set([trailKey(event.ownerSectionTipo, event.ownerSectionId, event.step.tipo)]),
 	};
@@ -1316,12 +1421,26 @@ function strictCellOpts(run: ExportRun): CellValueResolveOptions {
 	};
 }
 
-/** The crossing reach of one walk crossing: strict, or the display carve-out. */
+/**
+ * The crossing reach of one walk crossing: strict, or — in this order — the
+ * link the fan-out is expanding (owner ruling 2026-12-30) and the display
+ * carve-out (D4).
+ */
 function crossingReach(
 	ctx: WalkContext,
 	reach: Exclude<ExportCrossingReach, 'strict'>,
 ): ExportCrossingReach {
-	return ctx.mode.strict ? 'strict' : reach;
+	if (ctx.mode.strict) return 'strict';
+	return ctx.link === undefined ? reach : { ...reach, link: ctx.link };
+}
+
+/**
+ * The walk one link deeper: `relationTipo`, read on a record of `sectionTipo`,
+ * reached through the link being expanded. Unchanged when the walk carries no link.
+ */
+function underLink(ctx: WalkContext, relationTipo: string, sectionTipo: string): WalkContext {
+	if (ctx.link === undefined) return ctx;
+	return { ...ctx, link: exportLink(ctx.link, relationTipo, sectionTipo) };
 }
 
 /** The trail key of one relation expansion (data holder × component). */
@@ -1698,7 +1817,8 @@ async function emitCompactCells(
 		const reference: ExportSegment = {
 			...wireSegment(leafSegment),
 			item_index: locator.index,
-			section_id: locator.sectionId,
+			// a withheld target's cell is the marker alone: its id stays out of the path
+			section_id: locator.withheld === true ? null : locator.sectionId,
 		};
 		if (referenceAtoms.length > 0) {
 			for (const atom of referenceAtoms) {
@@ -1716,36 +1836,45 @@ async function emitCompactCells(
 		} else {
 			noteDroppedMedia(ctx.run, referenceMedia);
 		}
-		// WC-049 parents: sibling '#parents' atom per reference. The indexed
-		// FIRST segment keeps the chain row-aligned with the compact value atom;
-		// the parents segment itself is unindexed.
-		if (ctx.mode.parents !== 'none') {
-			const chain = await resolveParentsChain(
-				ctx.run,
-				locator.sectionTipo,
-				locator.sectionId,
-				ctx.lang,
-			);
-			if (chain !== null) {
-				pushAtom(ctx, {
-					value: chain,
-					cellType: 'text',
-					model: step.model,
-					segments: [
-						reference,
-						{
-							section_tipo: locator.sectionTipo,
-							component_tipo: step.tipo,
-							model: null,
-							item_index: null,
-							section_id: null,
-							sub_id: PARENTS_SUB_ID,
-						},
-					],
-				});
-			}
-		}
+		await emitCompactParents(ctx, step, locator, reference);
 	}
+}
+
+/**
+ * WC-049 parents of one compact reference: a sibling '#parents' atom. The indexed
+ * FIRST segment keeps the chain row-aligned with the compact value atom; the
+ * parents segment itself is unindexed. A withheld target has no chain.
+ */
+async function emitCompactParents(
+	ctx: WalkContext,
+	step: { tipo: string; model: string },
+	locator: FanOutLocator,
+	reference: ExportSegment,
+): Promise<void> {
+	if (ctx.mode.parents === 'none' || locator.withheld === true) return;
+	const chain = await permittedParentsChain(
+		ctx.run,
+		locator.sectionTipo,
+		locator.sectionId,
+		ctx.lang,
+	);
+	if (chain === null) return;
+	pushAtom(ctx, {
+		value: chain,
+		cellType: 'text',
+		model: step.model,
+		segments: [
+			reference,
+			{
+				section_tipo: locator.sectionTipo,
+				component_tipo: step.tipo,
+				model: null,
+				item_index: null,
+				section_id: null,
+				sub_id: PARENTS_SUB_ID,
+			},
+		],
+	});
 }
 
 /** One fan-out locator: target identity + raw slot position + (for dataframe
@@ -1756,6 +1885,11 @@ interface FanOutLocator {
 	index: number;
 	id?: number | string;
 	mainComponentTipo?: string;
+	/**
+	 * The reader's dd478 list keeps this target back (set by the leaf crossing,
+	 * or by the fan-out's own): nothing is read there, the marker is exported.
+	 */
+	withheld?: boolean;
 }
 
 /** A ddo map and the tipo whose request_config it came from ('self' names THAT tipo). */
@@ -1864,12 +1998,14 @@ async function fanOutRelation(
 		// its frame targets are crossings of their own). A STRICT walk (the media
 		// walk) takes the full law instead.
 		const readable = await readableMapChildren(run, children, locator.sectionTipo);
-		await exportCrossRecord(
-			run.atoms,
-			locator.sectionTipo,
-			locator.sectionId,
-			crossingReach(ctx, { reads: await nonDataframeTipos(readable.map((child) => child.tipo)) }),
-		);
+		// FALSE: the reader's dd478 list keeps the target back — its marker is
+		// emitted, and no child, frame, parents chain or media is read.
+		const reads = await nonDataframeTipos(readable.map((child) => child.tipo));
+		if (
+			!(await crossFanOutTarget(ctx, relationTipo, ownerSectionTipo, locator, reads, baseSegments))
+		) {
+			continue;
+		}
 		for (const child of readable) {
 			// RCZ-027 (RCY-047 class): EVERY (locator × child) visit is a walk
 			// node, charged before its crossing / recursion / leaf read — at every
@@ -1905,37 +2041,13 @@ async function fanOutRelation(
 					[]) as Record<string, unknown>[];
 				// PHP :877 — a stored frame names the data tipo (WC-020)
 				const mainTipo = await resolveDataTipo(locator.mainComponentTipo ?? relationTipo);
-				const paired = slot.filter((entry) =>
-					dataframeEntryMatches(
-						entry as never,
-						mainTipo,
-						locator.id as number | string,
-						child.tipo,
-					),
-				);
-				const frameLocators: FanOutLocator[] = [];
-				for (let index = 0; index < paired.length; index++) {
-					const stored = paired[index] as {
-						section_tipo?: unknown;
-						section_id?: unknown;
-						id?: number | string;
-					};
-					if (typeof stored?.section_tipo !== 'string' || stored.section_id === undefined) {
-						continue; // invalid consumes its index (PHP :806-823)
-					}
-					frameLocators.push({
-						sectionTipo: stored.section_tipo,
-						sectionId: stored.section_id as number | string,
-						index,
-						id: stored.id,
-					});
-				}
+				const frameLocators = pairedFrameLocators(slot, mainTipo, locator.id, child.tipo);
 				// The frames are the OWNER's data: free for an owner in record scope;
 				// a display-admitted owner (a target walked deeper) must have been
 				// shown each ENTRY there (D4 — a slot item lists only the frames of
 				// the main items the read shows).
 				if (frameLocators.length > 0) {
-					await exportCrossRecord(
+					const ownerCrossed = await exportCrossRecord(
 						run.atoms,
 						ownerSectionTipo,
 						ownerSectionId,
@@ -1950,6 +2062,8 @@ async function fanOutRelation(
 							})),
 						}),
 					);
+					// an owner the reader's dd478 list keeps back: its frames are not read
+					if (!ownerCrossed) continue;
 				}
 				const dataframeSegment: ExportSegment = {
 					section_tipo: ownerSectionTipo,
@@ -1962,7 +2076,7 @@ async function fanOutRelation(
 				// Frames-of-frames live on the SAME record (PHP $this->section_*).
 				ctx.trail.add(frameTrail);
 				await fanOutRelation(
-					ctx,
+					underLink(ctx, child.tipo, ownerSectionTipo),
 					child.tipo,
 					ownerSectionTipo,
 					ownerSectionId,
@@ -2026,7 +2140,7 @@ async function fanOutRelation(
 				}
 				ctx.trail.add(childTrail);
 				await fanOutRelation(
-					ctx,
+					underLink(ctx, child.tipo, locator.sectionTipo),
 					child.tipo,
 					locator.sectionTipo,
 					locator.sectionId,
@@ -2057,7 +2171,7 @@ async function fanOutRelation(
 		// carries the locator's raw position, so the chain row-aligns with the
 		// locator's child atoms in every breakdown.
 		if (ctx.mode.parents === 'all' || (ctx.mode.parents === 'top' && depth === 0)) {
-			const chain = await resolveParentsChain(
+			const chain = await permittedParentsChain(
 				run,
 				locator.sectionTipo,
 				locator.sectionId,
@@ -2083,6 +2197,102 @@ async function fanOutRelation(
 			}
 		}
 	}
+}
+
+/** The valid frames of `slot` paired to one main locator, at their FILTERED positions. */
+function pairedFrameLocators(
+	slot: Record<string, unknown>[],
+	mainTipo: string,
+	pairId: number | string,
+	frameTipo: string,
+): FanOutLocator[] {
+	const paired = slot.filter((entry) =>
+		dataframeEntryMatches(entry as never, mainTipo, pairId, frameTipo),
+	);
+	const frameLocators: FanOutLocator[] = [];
+	for (let index = 0; index < paired.length; index++) {
+		const stored = paired[index] as {
+			section_tipo?: unknown;
+			section_id?: unknown;
+			id?: number | string;
+		};
+		if (typeof stored?.section_tipo !== 'string' || stored.section_id === undefined) {
+			continue; // invalid consumes its index (PHP :806-823)
+		}
+		frameLocators.push({
+			sectionTipo: stored.section_tipo,
+			sectionId: stored.section_id as number | string,
+			index,
+			id: stored.id,
+		});
+	}
+	return frameLocators;
+}
+
+/**
+ * The fan-out's crossing of one target for the children it reads there. FALSE
+ * when the link shows those children and the reader's own dd478 list keeps the
+ * target back (owner ruling 2026-12-30): the locator is flagged and ONE marker
+ * is emitted in its place. Every other refusal throws (the export law).
+ */
+async function crossFanOutTarget(
+	ctx: WalkContext,
+	relationTipo: string,
+	ownerSectionTipo: string,
+	locator: FanOutLocator,
+	reads: readonly string[],
+	baseSegments: ExportSegment[],
+): Promise<boolean> {
+	const crossed = await exportCrossRecord(
+		ctx.run.atoms,
+		locator.sectionTipo,
+		locator.sectionId,
+		crossingReach(ctx, { reads }),
+	);
+	if (crossed) return true;
+	locator.withheld = true;
+	await emitWithheldAtom(ctx, relationTipo, ownerSectionTipo, locator.index, baseSegments);
+	return false;
+}
+
+/**
+ * THE MARKER of one target the reader's own dd478 list keeps back, reached
+ * through a link that shows what the walk would read there (owner ruling
+ * 2026-12-30, WC-2026-12-30-link-targets-not-project-scoped): the opaque
+ * `restricted` label the list cell and the edit form draw for it, in the run's
+ * interface language. ONE atom per withheld target, at the locator's raw
+ * position (so it keeps its row / its slot in the value join), on the
+ * relation's OWN segment: the target's section, id, fields, frames and media
+ * are not carried anywhere. A media-only walk emits nothing (a marker is text).
+ */
+async function emitWithheldAtom(
+	ctx: WalkContext,
+	relationTipo: string,
+	ownerSectionTipo: string,
+	index: number,
+	baseSegments: ExportSegment[],
+): Promise<void> {
+	await pushWithheldAtom(ctx, (await getModelByTipo(relationTipo)) ?? '', [
+		...baseSegments,
+		{
+			section_tipo: ownerSectionTipo,
+			component_tipo: relationTipo,
+			model: null,
+			item_index: index,
+			section_id: null,
+		},
+	]);
+}
+
+/** Push the `restricted` marker on `segments` (see {@link emitWithheldAtom}). */
+async function pushWithheldAtom(
+	ctx: WalkContext,
+	model: string,
+	segments: ExportSegment[],
+): Promise<void> {
+	if (ctx.mode.mediaOnly) return;
+	const labels = await getLabels(ctx.run.applicationLang ?? currentApplicationLang());
+	pushAtom(ctx, { value: labels.restricted ?? 'restricted', cellType: 'text', model, segments });
 }
 
 /**

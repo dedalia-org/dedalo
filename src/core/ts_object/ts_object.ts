@@ -78,11 +78,12 @@ import { type BranchTerm, clearTermBranches, termBranch } from '../relations/ter
 import { stripTags } from '../resolve/html_text.ts';
 import { currentDataLang } from '../resolve/request_lang.ts';
 import { countInverseReferences } from '../search/search_related.ts';
+import { resolveOwnConfigMap } from '../section/list_definitions/section_list.ts';
 import { recordConfigStamp, treeConfigKeys } from '../section_record/machine_name_save.ts';
 import { escapeHtml } from '../security/html_escape.ts';
 import type { Principal } from '../security/permissions.ts';
 import { getPermissions, getSectionPermissions } from '../security/permissions.ts';
-import { rowScopeFor, scopeRecords, storedTargetInScope } from '../security/record_scope.ts';
+import { linkTargetVisible, rowScopeFor, scopeRecords } from '../security/record_scope.ts';
 import { currentPrincipal } from '../security/request_context.ts';
 import { assertEmissionScoped } from '../security/scope_ledger.ts';
 import { redactStoredSlice } from '../security/secret_value.ts';
@@ -433,10 +434,19 @@ function readItemsFromRecord(
 	return bag?.[tipo] ?? [];
 }
 
-/** SEC7-093: check section + record read access for a portal/autocomplete_hi target locator. */
+/**
+ * SEC7-093, as WC-2026-12-30-link-targets-not-project-scoped leaves it: may the reader
+ * of a tree node see what a portal/autocomplete_hi element shows of one stored target?
+ *  - the SECTION: a grant on the target section, unless the values come from the
+ *    element's own curator-written config (`namedByConfig`) — those are served at the
+ *    subdatum floor, as the edit portal serves them;
+ *  - the RECORD: the reader's own dd478 list (linkTargetVisible). Their PROJECTS do
+ *    not withhold it: a link they may read shows what it holds.
+ */
 async function canReadPortalLocator(
 	principal: Principal | undefined,
 	loc: NodeLocator,
+	namedByConfig = false,
 ): Promise<boolean> {
 	if (
 		principal === undefined ||
@@ -445,15 +455,19 @@ async function canReadPortalLocator(
 	) {
 		return true;
 	}
-	if ((await getSectionPermissions(principal, loc.section_tipo)) < 1) return false;
-	// a remote record of an external service has no scope of ours: its id stays verbatim
-	return storedTargetInScope(principal, loc.section_tipo, loc.section_id);
+	if (!namedByConfig && (await getSectionPermissions(principal, loc.section_tipo)) < 1) {
+		return false;
+	}
+	// a remote record of an external service is no record of ours: its id stays verbatim
+	return linkTargetVisible(principal, loc.section_tipo, loc.section_id);
 }
 
 /**
- * Resolve portal/autocomplete_hi locators to their terms. A target the caller may
- * not read shows the `restricted` marker (owner ruling C6, RDA-304): a node whose
- * TERM is such a portal was served with a blank name, like an unnamed record.
+ * Resolve portal/autocomplete_hi locators to their terms. The term is the TARGET's
+ * own (its section_map), not a field the element's config names, so the target
+ * section's grant is asked. A target the reader's dd478 list withholds shows the
+ * `restricted` marker (owner ruling C6, RDA-304): a node whose TERM is such a
+ * portal was served with a blank name, like an unnamed record.
  */
 async function resolveAuthorizedPortalValues(items: Record<string, unknown>[]): Promise<unknown[]> {
 	const principal = currentPrincipal();
@@ -1221,10 +1235,12 @@ async function resolveModelValue(
 	}
 
 	const principal = currentPrincipal();
+	// the badge shows the fields the component's own config names, when it has one
+	const namedByConfig = (await resolveOwnConfigMap(elementTipo)).rawDdos !== null;
 	const values: string[] = [];
 	for (const locator of locators) {
 		// SEC7-093: the 'M' badge is a decoration — a withheld one is left out, not marked.
-		if (!(await canReadPortalLocator(principal, locator as NodeLocator))) continue;
+		if (!(await canReadPortalLocator(principal, locator as NodeLocator, namedByConfig))) continue;
 		const tipos = await targetTiposShown(locator, showMap.tipos);
 		const value = await getDdoValueByLocator(locator, tipos, showMap.fieldsSeparator, lang);
 		if (value !== '') values.push(value);

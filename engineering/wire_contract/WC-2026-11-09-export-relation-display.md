@@ -52,3 +52,7 @@
   edit, no re-harvest. `export_frontier_fanout_native`'s depth 0/1/2 and frame-target REFUSES cases
   (records the plain column displays) now pin scoped == admin bytes AND that the scoped caller's
   own section read embeds the value under the column (`test/helpers/host_section_read.ts`).
+
+## Addendum 2026-12-30 — link targets are not limited by projects
+
+A declared path into the target exports, for a target of another project, the fields its link shows. See `WC-2026-12-30-link-targets-not-project-scoped`.

@@ -42,6 +42,7 @@
 
 import { z } from 'zod';
 import { contextEntrySchema, dataEntrySchema } from './context_data.ts';
+import { READ_TIME_LOCATOR_KEYS } from './locator.ts';
 import { canonicalizeStoredSectionId } from './section_id.ts';
 
 /** The output of a subdatum expansion (PHP get_subdatum return). */
@@ -177,8 +178,8 @@ export interface DataframePairing {
  *      gone: relation probes are now dual-form/typed (core/search/containment.ts),
  *      so an int-shaped frame is matched by an int-shaped probe. Non-address
  *      values (external remote ids) pass through verbatim.
- *   4. transients and legacy pairing keys are STRIPPED: `paginated_key` is a
- *      read-time index the client echoes back, and section_id_key /
+ *   4. transients and legacy pairing keys are STRIPPED: READ_TIME_LOCATOR_KEYS
+ *      are read-time stamps the client echoes back, and section_id_key /
  *      section_tipo_key are the pre-v7 pairing (read-only BC, never written).
  */
 export function normalizeDataframeEntry(
@@ -195,8 +196,8 @@ export function normalizeDataframeEntry(
 	if (normalized.section_id !== undefined && normalized.section_id !== null) {
 		normalized.section_id = canonicalizeStoredSectionId(normalized.section_id);
 	}
-	// biome-ignore lint/performance/noDelete: transient read-time index — must be ABSENT in stored data
-	delete normalized.paginated_key;
+	// what a read stamps on the entry must be ABSENT in stored data
+	for (const key of READ_TIME_LOCATOR_KEYS) delete normalized[key];
 	// biome-ignore lint/performance/noDelete: pre-v7 pairing keys are read-only BC, never written anew
 	delete normalized.section_id_key;
 	// biome-ignore lint/performance/noDelete: see above

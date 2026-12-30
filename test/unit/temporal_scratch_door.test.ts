@@ -25,9 +25,15 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { dispatchRqo } from '../../src/core/api/dispatch.ts';
 import type { Rqo } from '../../src/core/concepts/rqo.ts';
+import { updateMatrixKeyData } from '../../src/core/db/matrix_write.ts';
 import { sql } from '../../src/core/db/postgres.ts';
 import { clearTemporalScratch } from '../../src/core/section/record/temporal_store.ts';
-import { type Principal, resolvePrincipal } from '../../src/core/security/permissions.ts';
+import { clearUserFilterRecordsCache } from '../../src/core/security/filter_records.ts';
+import {
+	clearPrincipalCache,
+	type Principal,
+	resolvePrincipal,
+} from '../../src/core/security/permissions.ts';
 import { createSession, getSession } from '../../src/core/security/session_store.ts';
 import { profileIdentities } from '../helpers/profile_identities.ts';
 import { cleanScratchRecord, createScratchRecord } from '../helpers/test_data.ts';
@@ -321,12 +327,15 @@ describe('RCZ-019 — the temporal scratch is confined to the component targets'
 
 /**
  * RDA-1746 (WC-079, AUTHZ-02) — the scratch keeps what a user STAGED; what is read back is
- * judged by the reader's projects. The insert law above asks only for the target SECTION, so
- * the filter at the graft is the one thing that keeps another project's record out: without it
- * the portal expansion answers that record's fields. temporal_scratch_store.test.ts proves the
- * filter; this leg proves the door runs it.
+ * judged at read time. REWRITTEN to the owner ruling of 2026-12-30
+ * (WC-2026-12-30-link-targets-not-project-scoped): a pick in one of the link's own
+ * CONFIGURED target sections is a value the link may hold whatever project the record is
+ * in, so an unsaved form reads it back like a saved one would. (Before the ruling the
+ * editor got the record of their project only.) What still withholds a staged pick is the
+ * reader's own record list (dd478) — the twin case — and, for a locator of a section the
+ * link does not target, the full record rule (portal_link_targets_native.test.ts).
  */
-describe('RDA-1746 — a staged locator is read back inside the user’s projects only', () => {
+describe('RDA-1746 — a staged pick of the link’s target is read back whatever its project; the record list withholds', () => {
 	const FILTER = 'test101';
 	const MINE = 930_221;
 	const THEIRS = 930_222;
@@ -374,68 +383,86 @@ describe('RDA-1746 — a staged locator is read back inside the user’s project
 		for (const id of [MINE, THEIRS]) await cleanScratchRecord(SECTION, id, 'matrix_test');
 	});
 
-	testIfDb('the editor gets the record of their project, root gets both', async () => {
-		const { editor } = await IDENTITIES.install();
-		const portal = source({ model: 'component_portal', tipo: PORTAL, temporal_scope: SCOPE });
-		const stagedBy = async (principal: Principal) => {
-			const token = createSession(principal.userId, 'staging', principal.isGlobalAdmin);
-			const session = getSession(token);
-			const context = {
-				...tsContext,
-				session,
-				csrfCandidate: session?.csrfToken ?? null,
-				principal,
+	testIfDb(
+		'the editor and root get both records; an editor whose list withholds one gets the other',
+		async () => {
+			const { editor } = await IDENTITIES.install();
+			const portal = source({ model: 'component_portal', tipo: PORTAL, temporal_scope: SCOPE });
+			const contextOf = (principal: Principal) => {
+				const token = createSession(principal.userId, 'staging', principal.isGlobalAdmin);
+				const session = getSession(token);
+				return { ...tsContext, session, csrfCandidate: session?.csrfToken ?? null, principal };
 			};
-			await clearTemporalScratch(principal.userId, SCOPE);
-			for (const id of [MINE, THEIRS]) {
-				const saved = await dispatchRqo(
+			/** What the unsaved form reads back for `principal` from what its scratch holds. */
+			const readBack = async (principal: Principal) => {
+				const answer = await dispatchRqo(
 					{
-						action: 'save',
+						action: 'read',
 						dd_api: 'dd_core_api',
-						source: portal,
-						data: {
-							changed_data: [
-								{
-									action: 'insert',
-									id: null,
-									value: { type: 'dd151', section_tipo: SECTION, section_id: id },
-								},
-							],
-							entries: [],
-						},
+						source: { ...portal, action: 'get_data' },
 					} as unknown as Rqo,
-					context as never,
+					contextOf(principal) as never,
 				);
-				expect(saved.status).toBe(200);
-			}
-			// the scratch holds BOTH: the section is a target, and staging asks no more
-			const [row] = (await sql.unsafe(
-				`SELECT entries::text AS v FROM dedalo_ts_temporal_scratch
-				  WHERE user_id = $1 AND scope = $2 AND component_tipo = $3`,
-				[principal.userId, SCOPE, PORTAL],
-			)) as { v: string }[];
-			for (const id of [MINE, THEIRS]) expect(row?.v).toContain(String(id));
-
-			const answer = await dispatchRqo(
-				{
-					action: 'read',
-					dd_api: 'dd_core_api',
-					source: { ...portal, action: 'get_data' },
-				} as unknown as Rqo,
-				context as never,
-			);
-			expect(answer.status).toBe(200);
-			const entries = (itemOf(answer, PORTAL)?.entries ?? []) as { section_id: unknown }[];
-			const body = JSON.stringify(answer.body);
-			return {
-				ids: entries.map((entry) => Number(entry.section_id)),
-				names: Object.values(NAMES).filter((name) => body.includes(name)),
+				expect(answer.status).toBe(200);
+				const entries = (itemOf(answer, PORTAL)?.entries ?? []) as { section_id: unknown }[];
+				const body = JSON.stringify(answer.body);
+				return {
+					ids: entries.map((entry) => Number(entry.section_id)),
+					names: Object.values(NAMES).filter((name) => body.includes(name)),
+				};
 			};
-		};
-		expect(await stagedBy(await resolvePrincipal(-1))).toEqual({
-			ids: [MINE, THEIRS],
-			names: Object.values(NAMES),
-		});
-		expect(await stagedBy(editor)).toEqual({ ids: [MINE], names: [NAMES[MINE]] });
-	});
+			const stagedBy = async (principal: Principal) => {
+				const context = contextOf(principal);
+				await clearTemporalScratch(principal.userId, SCOPE);
+				for (const id of [MINE, THEIRS]) {
+					const saved = await dispatchRqo(
+						{
+							action: 'save',
+							dd_api: 'dd_core_api',
+							source: portal,
+							data: {
+								changed_data: [
+									{
+										action: 'insert',
+										id: null,
+										value: { type: 'dd151', section_tipo: SECTION, section_id: id },
+									},
+								],
+								entries: [],
+							},
+						} as unknown as Rqo,
+						context as never,
+					);
+					expect(saved.status).toBe(200);
+				}
+				// the scratch holds BOTH: the section is a target, and staging asks no more
+				const [row] = (await sql.unsafe(
+					`SELECT entries::text AS v FROM dedalo_ts_temporal_scratch
+				  WHERE user_id = $1 AND scope = $2 AND component_tipo = $3`,
+					[principal.userId, SCOPE, PORTAL],
+				)) as { v: string }[];
+				for (const id of [MINE, THEIRS]) expect(row?.v).toContain(String(id));
+
+				return readBack(principal);
+			};
+			expect(await stagedBy(await resolvePrincipal(-1))).toEqual({
+				ids: [MINE, THEIRS],
+				names: Object.values(NAMES),
+			});
+			// the other project's record is a target of the link: staged, it is read back
+			expect(await stagedBy(editor)).toEqual({
+				ids: [MINE, THEIRS],
+				names: Object.values(NAMES),
+			});
+			// THE dd478 TWIN: the editor's own record list now keeps only MINE — a hard limit,
+			// judged at READ time (the scratch still holds both picks staged above)
+			await updateMatrixKeyData('matrix_users', 'dd128', editor.userId, 'misc', 'dd478', [
+				{ id: 1, tipo: SECTION, value: [MINE] },
+			]);
+			clearUserFilterRecordsCache();
+			clearPrincipalCache();
+			const listed = await resolvePrincipal(editor.userId);
+			expect(await readBack(listed)).toEqual({ ids: [MINE], names: [NAMES[MINE]] });
+		},
+	);
 });

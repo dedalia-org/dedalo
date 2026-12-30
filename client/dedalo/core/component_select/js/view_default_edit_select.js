@@ -8,6 +8,7 @@
 	import {event_manager} from '../../common/js/event_manager.js'
 	import {get_instance} from '../../common/js/instances.js'
 	import {object_to_url_vars, open_window, same_section_id} from '../../common/js/utils/index.js'
+	import {entry_target_openable} from '../../component_portal/js/target_open.js'
 	import {ui} from '../../common/js/ui.js'
 	import {render_value} from '../../common/js/utils/render_escape.js'
 	import {get_dataframe} from '../../component_common/js/component_common.js'
@@ -256,7 +257,9 @@ const get_content_value = (i, current_value, self) => {
 				// show/hide button_edit based on value
 					if (select.button_edit) {
 						if (parsed_value) {
-							select.button_edit.classList.remove('hide')
+							// the pen only for a record this user may open (self.data was
+							// re-read by the save: its entries carry the server's verdict)
+							select.button_edit.classList.toggle('hide', !selected_target_openable(self, parsed_value))
 
 							// pairing key is the data item id (re-read after save)
 							const value_item_id = self.data.entries?.[0]?.id ?? parsed_value.id
@@ -375,6 +378,13 @@ const get_content_value = (i, current_value, self) => {
 					const target_section_tipo	= selected_locator.section_tipo
 					const target_section_id		= selected_locator.section_id
 
+				// never an open the server would refuse (the verdict may have
+				// arrived after the pen was drawn)
+					if (!selected_target_openable(self, selected_locator)) {
+						button_edit.classList.add('hide')
+						return false
+					}
+
 				// open a new window
 					const url = DEDALO_CORE_URL + '/page/?' + object_to_url_vars({
 						tipo			: target_section_tipo,
@@ -396,8 +406,9 @@ const get_content_value = (i, current_value, self) => {
 			}//end fn_click
 			button_edit.addEventListener('click', fn_click)
 
-			// hide button on no value
-			if (!select.value || select.value==='null') {
+			// hide button on no value, or on a selected record this user may not open
+			if (!select.value || select.value==='null'
+				|| !selected_target_openable(self, JSON.parse(select.value))) {
 				button_edit.classList.add('hide')
 			}
 		}
@@ -669,6 +680,31 @@ const get_buttons = (self) => {
 
 	return buttons_container
 }//end get_buttons
+
+
+
+/**
+* SELECTED_TARGET_OPENABLE
+* May the user open the record the select points at? The server marks the STORED
+* locator of an edit read (`target_openable: false` — the record is outside the
+* user's projects; `existence_only: true` — withheld), and the pen follows it:
+* the value is shown and can be changed, the record cannot be opened
+* (component_portal/js/target_open.js, the one rule every opener asks).
+* An option just picked and not saved yet has no verdict: it answers true, the
+* save's own read brings the marker, and the server refuses the open either way.
+*
+* @param {Object} self - The component_select instance.
+* @param {Object|null} locator - The selected option's locator.
+* @returns {boolean}
+*/
+const selected_target_openable = function(self, locator) {
+
+	if (!locator || typeof locator!=='object') {
+		return true
+	}
+
+	return entry_target_openable(self.data?.entries, locator.section_tipo, locator.section_id)
+}//end selected_target_openable
 
 
 

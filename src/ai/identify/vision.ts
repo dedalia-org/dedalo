@@ -131,7 +131,11 @@ import {
 	getModelByTipo,
 	getPropertiesByTipo,
 } from '../../core/ontology/resolver.ts';
-import { getDatalist, probeDatalistSize } from '../../core/relations/datalist.ts';
+import {
+	type DatalistReach,
+	getDatalist,
+	probeDatalistSize,
+} from '../../core/relations/datalist.ts';
 import { getPermissions, type Principal } from '../../core/security/permissions.ts';
 import { scopeRecordHits } from '../../core/security/record_scope.ts';
 import { type AgentEgressOptions, buildAgentEgressPolicy } from '../agent/egress.ts';
@@ -1178,6 +1182,16 @@ function sanitizeForPrompt(text: string, max: number): string {
 /* ────────────────────────────── the vocabulary ──────────────────────────── */
 
 /**
+ * THE REACH of a vocabulary read from an option list: the caller's PROJECTS still
+ * narrow it. These labels are sent to an EXTERNAL model, and the owner ruling that
+ * lets a reader of a link see every target (2026-12-30,
+ * WC-2026-12-30-link-targets-not-project-scoped) left the external-AI egress limits
+ * exactly as they were: a label of another project's record does not leave the
+ * installation through this door. Gate: test/unit/identify_vocabulary_reach_native.test.ts.
+ */
+const VOCABULARY_REACH: DatalistReach = 'projects';
+
+/**
  * The production vocabulary: for a criterion that compares LINKS
  * (`same_locator` / `same_term`), the list the curator's own picker offers for
  * that component — `relations/datalist.ts` getDatalist, which resolves the
@@ -1220,10 +1234,18 @@ export const defaultVocabularyResolver: VocabularyResolver = async ({ criterion,
 			owner,
 			lang,
 			limit,
+			VOCABULARY_REACH,
 		);
 		// `limit` is the cap PLUS ONE, so reaching it IS the overflow.
 		if (size >= limit) return { tooLarge: true, atLeast: size };
-		const items = await getDatalist(leaf.component_tipo, properties ?? null, owner, lang);
+		const items = await getDatalist(
+			leaf.component_tipo,
+			properties ?? null,
+			owner,
+			lang,
+			undefined,
+			VOCABULARY_REACH,
+		);
 		const entries: VocabularyEntry[] = [];
 		for (const item of items) {
 			const label = item.label.trim();

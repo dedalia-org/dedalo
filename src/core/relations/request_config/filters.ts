@@ -114,7 +114,10 @@ export async function expandFilterByList(
 		});
 
 		// No owner RECORD: a search-panel filter field lists the vocabulary, not
-		// one record's options. The principal scopes it inside getDatalist.
+		// one record's options. It is a LINK list like any other (getDatalist's
+		// default reach, WC-2026-12-30-link-targets-not-project-scoped): a reader of
+		// the field may use any target as a filter value; their dd478 list, the
+		// Users rule and a preset's owner still narrow it inside getDatalist.
 		const { getDatalist } = await import('../datalist.ts');
 		const node = await getNode(componentTipo);
 		const datalist = await getDatalist(

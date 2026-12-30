@@ -231,7 +231,7 @@ function rootGateSection(ddo: GoverningDdo, sectionTipo: string): string {
 async function sectionMapNode(
 	sectionTipo: string,
 	mode: string,
-	input: CallerChainInput,
+	input: Pick<CallerChainInput, 'principal'>,
 	registry: ElementNodeRegistry,
 ): Promise<ElementNode> {
 	const { principal } = input;
@@ -257,6 +257,19 @@ async function sectionMapNode(
 		}
 	}
 	return rootNodeFor(registry, sectionTipo, sectionTipo, mode, map);
+}
+
+/**
+ * A section's own ONTOLOGY map in `mode` as a root node, UNGATED: what the
+ * server itself shows there, whoever asks (relations/server_shown_child.ts —
+ * it decides which children are the server's, never who may read them).
+ */
+export function sectionServerRoot(
+	sectionTipo: string,
+	mode: string,
+	registry: ElementNodeRegistry,
+): Promise<ElementNode> {
+	return sectionMapNode(sectionTipo, mode, { principal: undefined }, registry);
 }
 
 /** A SECTION root: its own column map, gated like the section read's data map (STEP 11). */

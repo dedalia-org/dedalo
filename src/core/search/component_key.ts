@@ -49,7 +49,7 @@ import {
 } from '../security/frontier_scope.ts';
 import type { Principal } from '../security/permissions.ts';
 import { searchSurfaceGrants } from '../security/permissions.ts';
-import { searchHopFloor } from '../security/read_floor.ts';
+import { searchHopFloor, searchHopShown } from '../security/read_floor.ts';
 
 /**
  * The pairs a hop's subdatum floor admits, built only when asked (most steps
@@ -60,6 +60,12 @@ export interface HopFloor {
 	/** The chain it stands for: this hop, its sources, and every hop before it. */
 	readonly key: string;
 	has(pair: string): Promise<boolean>;
+	/**
+	 * Is the pair one the hop component SHOWS (its `show` slot), not merely one
+	 * it searches, hides, filters or orders by? Only a shown field is free of the
+	 * caller's projects on a hop (hop_scope.ts linkShowsStep).
+	 */
+	shows(pair: string): Promise<boolean>;
 }
 
 /**
@@ -121,6 +127,11 @@ export function hopFloorOf(
 	const principal = scope.principal;
 	if (principal === undefined) return undefined;
 	let pairs: Promise<ReadonlySet<string>> | undefined;
+	let shown: Promise<ReadonlySet<string>> | undefined;
+	const sourcesRaising = () =>
+		memoizedForOwner(scope, `search.hop_raising\u0000${key}`, () =>
+			raisingSources(scope, principal, hopComponent, sources, isFirstHop, previous),
+		);
 	const key = [
 		previous?.key ?? '',
 		hopComponent,
@@ -130,33 +141,50 @@ export function hopFloorOf(
 	return {
 		key,
 		has(pair: string): Promise<boolean> {
-			pairs ??= memoizedForOwner(scope, `search.hop_floor\u0000${key}`, () =>
-				buildHopFloor(scope, principal, hopComponent, sources, isFirstHop, previous),
+			pairs ??= memoizedForOwner(scope, `search.hop_floor\u0000${key}`, async () =>
+				buildHopPairs(principal, hopComponent, await sourcesRaising(), searchHopFloor),
 			);
 			return pairs.then((set) => set.has(pair));
+		},
+		shows(pair: string): Promise<boolean> {
+			shown ??= memoizedForOwner(scope, `search.hop_shown\u0000${key}`, async () =>
+				buildHopPairs(principal, hopComponent, await sourcesRaising(), searchHopShown),
+			);
+			return shown.then((set) => set.has(pair));
 		},
 	};
 }
 
-async function buildHopFloor(
+/** The sources where the caller read the hop component on a basis that raises its children. */
+async function raisingSources(
 	scope: SqlFrontierScope,
 	principal: Principal,
 	hopComponent: string,
 	sources: readonly string[],
 	isFirstHop: boolean,
 	previous: HopFloor | undefined,
-): Promise<ReadonlySet<string>> {
+): Promise<readonly string[]> {
 	const raising: string[] = [];
 	for (const source of new Set(sources)) {
 		if (await raisesChildren(scope, principal, source, hopComponent, isFirstHop, previous)) {
 			raising.push(source);
 		}
 	}
+	return raising;
+}
+
+/** One pair set of the hop component's config (its floor, or what it shows) at the raising sources. */
+async function buildHopPairs(
+	principal: Principal,
+	hopComponent: string,
+	raising: readonly string[],
+	pairsOf: typeof searchHopFloor,
+): Promise<ReadonlySet<string>> {
 	if (raising.length === 0) return new Set();
 	// one full request_config build per source, the price its twin (hop_scope.ts
 	// requestTargetSections) pays — charged before it runs
 	chargeRequestBudget(raising.length * REQUEST_CONFIG_BUILD_UNITS, 'search.hop_floor');
-	return searchHopFloor(principal, hopComponent, raising);
+	return pairsOf(principal, hopComponent, raising);
 }
 
 /**

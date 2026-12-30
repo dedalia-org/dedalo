@@ -2714,16 +2714,19 @@ describe('(f) the search read floor follows the VERIFIED caller chain (E10), at 
 	});
 
 	// Below the door, the floor set the door would apply to REL2 if Gate A
-	// admitted it — the chain branch of subdatumReadFloor (unit level).
+	// admitted it — the chain branch of the search read floor (unit level).
 	test('the floor set itself (unit, below the door): LEAF_X only through the verified chain', async () => {
-		const { subdatumReadFloor } = await import('../../src/core/security/read_floor.ts');
+		// the floor of a search read, as the rows read and the count compute it
+		const { linkSearchReadFloor } = await import('../../src/core/security/link_search.ts');
+		const searchFloorOf = (principal: Principal, source: object) =>
+			linkSearchReadFloor(principal, { source } as never);
 		clearSecurityCaches();
 		const floorHas = async (source: string, callers?: unknown[]) =>
 			runWithRequestContext(
 				{ principal: restricted, session: null, requestId: 'zzsubp-floor', clientIp: '127.0.0.1' },
 				async () =>
 					(
-						await subdatumReadFloor(restricted, {
+						await searchFloorOf(restricted, {
 							tipo: source,
 							section_tipo: MID,
 							...(callers !== undefined ? { callers } : {}),

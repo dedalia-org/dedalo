@@ -45,9 +45,10 @@ export const SCC_REASON_MIN_WORDS = 12;
  * hold no more knots, members or lazy edges than this. A hand-grown entry (a member or a
  * `from -> to` edge typed into the JSON) is then red just as a hand-raised per-file entry
  * is; a flagged raise must lower nothing here and raise this in the same reviewed change.
- * Lower it when the allowlist shrinks.
+ * Lower it when the allowlist shrinks. RAISED once: members 138 -> 142, the link-search modules
+ * of WC-2026-12-30-link-targets-not-project-scoped (reason in the artifact's `raises`).
  */
-export const LAZY_SCC_CEILING = { components: 4, members: 138, lazy_edges: 200 } as const;
+export const LAZY_SCC_CEILING = { components: 4, members: 142, lazy_edges: 200 } as const;
 
 /** One measured knot: its files and the lazy edges with both ends inside it (`from -> to`). */
 export interface LazyKnot {

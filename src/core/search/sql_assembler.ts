@@ -48,7 +48,11 @@ import { equivalentLangsOf } from '../resolve/lang_alias.ts';
 import { currentDataLang } from '../resolve/request_lang.ts';
 import { USERNAME_COMPONENT } from '../section_record/username_rule.ts';
 import { getUserFilterRecords } from '../security/filter_records.ts';
-import { FRONTIER_VISIBLE_TABLES, type SqlFrontierScope } from '../security/frontier_scope.ts';
+import {
+	FRONTIER_VISIBLE_TABLES,
+	isLinkFloor,
+	type SqlFrontierScope,
+} from '../security/frontier_scope.ts';
 import {
 	getUserProjects,
 	isPresetSection,
@@ -1457,6 +1461,16 @@ function hidesRootUser(section: string, component: string | undefined): boolean 
 }
 
 /**
+ * Is this section's record rule kept in a search made THROUGH A LINK (frontier_scope.ts
+ * LinkReadFloor)? The projects containment is lifted there; two rules are not about
+ * projects and stay: who may see a user, and the owner of a private preset. The dd478
+ * record list is a separate clause and always applies.
+ */
+export async function linkSearchGates(sectionTipo: string): Promise<boolean> {
+	return sectionTipo === config.usersSectionTipo || (await sectionIsOwnerBound(sectionTipo));
+}
+
+/**
  * The PATH ACL scope (SEC-02) handed to the conform stage.
  *
  * Built here rather than inline in buildSearchSql so that door keeps the
@@ -1483,18 +1497,28 @@ function buildPathScope(
 			table: hopTable,
 			alias: hopAlias,
 			component,
+			linkShown,
 		}) => {
 			const parts: string[] = [];
 			if (hidesRootUser(hopSection, component)) parts.push(`${hopAlias}.section_id > 0`);
+			// Projects are lifted PER HOP, and only where the caller of this predicate
+			// proved the field read there is one a link shows (hop_scope.ts
+			// linkShowsStep). Never for the whole search: a link floor frees the
+			// searched rows, and an aggregate or any reader that names no shown
+			// field keeps the projects rule.
 			if (
 				principal !== undefined &&
-				(await hopNeedsProjectsFilter(principal, skipProjectsFilter, hopTable, hopSection))
+				(await hopNeedsProjectsFilter(principal, skipProjectsFilter, hopTable, hopSection)) &&
+				(linkShown !== true || (await linkSearchGates(hopSection)))
 			) {
 				pushFragment(parts, await buildRecordAclFilter(hopSection, hopAlias, principal, params));
 			}
 			pushFragment(parts, await buildHopUserRecordsFilter(hopAlias, principal, params));
 			return parts.join(' AND ');
 		},
+		projectsBind: async ({ sectionTipo: hopSection, table: hopTable }) =>
+			(await hopNeedsProjectsFilter(principal, skipProjectsFilter, hopTable, hopSection)) &&
+			!(await linkSearchGates(hopSection)),
 	};
 }
 
@@ -1963,6 +1987,7 @@ async function composeSearchWhere(
 		options.principal,
 		params,
 		options.recordIntent ?? 'read',
+		isLinkFloor(options.readFloor),
 	);
 	pushFragment(whereParts, projectsFilter);
 	// --- filter_records (row-level ACL by id, PHP build_filter_by_user_records)
@@ -2170,11 +2195,12 @@ async function composeRecordAclWhere(
 	principal: Principal | undefined,
 	params: ParamsCollector,
 	intent: RecordIntent,
+	throughLink: boolean,
 ): Promise<string> {
 	if (principal === undefined || principal.isGlobalAdmin || sqo.skip_projects_filter === true) {
 		return '';
 	}
-	const gateableSections = await gateableSectionsOf(target.sectionTipos);
+	const gateableSections = await gateableSectionsOf(target.sectionTipos, throughLink);
 	if (gateableSections.length === 0) return '';
 	return target.multiSection
 		? await buildMultiSectionProjectsFilter(
@@ -2193,11 +2219,15 @@ async function composeRecordAclWhere(
  * (search::$ar_tables_skip_projects): shared vocabulary/infrastructure tables
  * never carry project locators. Applies per SECTION so a mixed UNION only gates
  * the gateable branches — and an OWNER-BOUND section (dd655) is gated whatever
- * table it lives in.
+ * table it lives in. `throughLink`: a link search keeps only {@link linkSearchGates}.
  */
-async function gateableSectionsOf(sectionTipos: readonly string[]): Promise<string[]> {
+async function gateableSectionsOf(
+	sectionTipos: readonly string[],
+	throughLink: boolean,
+): Promise<string[]> {
 	const gateableSections: string[] = [];
 	for (const sectionTipo of sectionTipos) {
+		if (throughLink && !(await linkSearchGates(sectionTipo))) continue;
 		if (await sectionNeedsRecordAcl(sectionTipo)) gateableSections.push(sectionTipo);
 	}
 	return gateableSections;

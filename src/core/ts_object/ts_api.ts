@@ -22,6 +22,7 @@
  * so a refusal now carries the registry status and a machine-readable code.
  */
 
+import { pickerNodesAsShown } from '../area/read.ts';
 import type { Rqo } from '../concepts/rqo.ts';
 import { coerceSectionId } from '../concepts/section_id.ts';
 import { CLIENT_MAX_LIMIT, clampClientLimit } from '../concepts/sqo.ts';
@@ -52,6 +53,7 @@ import { createSectionRecord } from '../section/record/create_record.ts';
 import type { Principal } from '../security/permissions.ts';
 import { getPermissions } from '../security/permissions.ts';
 import {
+	asLinkAdmittedSections,
 	assertRecordWriteTarget,
 	scopeRecordHits,
 	scopeRecords,
@@ -204,15 +206,21 @@ async function resolveTreePickerScope(
  * The sections a verified tree picker admits WITHOUT the principal's section
  * grant — its writer component's targets (treeAdmission's 'scoped' leg), handed
  * to the record-scope predicate as LEG 1 (security/record_scope.ts
- * scopeRecords): the projects filter and the record ACL still apply to every
- * record of them. Undefined when the request declares no picker.
+ * scopeRecords). The same sections are the picker link's TARGETS, so their
+ * records are admitted as a search through the link admits them: the caller's
+ * dd478 list, the Users rule and a private preset's owner bind, their projects
+ * do not (owner ruling 2026-12-30, record_scope.ts LinkAdmittedSections).
+ * READ doors only — no tree write asks it. Undefined when the request declares
+ * no picker, or one the server did not verify.
  */
 async function pickerAdmittedSections(
 	picker: TreePickerScope,
 	principal: Principal,
 ): Promise<ReadonlySet<string> | undefined> {
 	const scope = await resolveTreePickerScope(picker, principal);
-	return scope === null ? undefined : new Set(scope.targets);
+	// The targets are also the picker link's own: their records are shown whatever
+	// project they are in (WC-2026-12-30-link-targets-not-project-scoped).
+	return scope === null ? undefined : asLinkAdmittedSections(scope.targets, scope.targets);
 }
 
 /**
@@ -308,7 +316,9 @@ async function requireTreeReadLevels(
 /**
  * Trim every node of a section the scope ALONE admitted to the writer
  * component's shown pairs (trimNodeToScopeColumns, owner decision (i)). Nodes
- * of granted sections pass untouched.
+ * of granted sections pass untouched — except that, under a picker, a node the
+ * caller sees ONLY because the picker's link shows it (a record of another
+ * project) carries no record affordance (area/read.ts pickerNodesAsShown).
  */
 async function scopeNodes(
 	nodes: readonly TsNodeData[],
@@ -316,10 +326,10 @@ async function scopeNodes(
 	principal: Principal,
 	picker: TreePickerScope,
 ): Promise<TsNodeData[]> {
-	if (scopedSections.size === 0) return [...nodes];
 	const scope = await resolveTreePickerScope(picker, principal);
 	if (scope === null) return [...nodes];
-	return nodes.map((node) =>
+	const shown = await pickerNodesAsShown(nodes, principal, scope);
+	return shown.map((node) =>
 		scopedSections.has(node.section_tipo) ? trimNodeToScopeColumns(node, scope.columnPairs) : node,
 	);
 }

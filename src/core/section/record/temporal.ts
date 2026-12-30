@@ -630,7 +630,9 @@ function stampTemporalEchoCreatedSectionId(echo: ApiResult, createdSectionId: nu
  * the get_data graft would emit it under any ddo that matched an undeclared
  * section_tipo: the leak was closed only by ontology data. Now a scratch row can
  * hold nothing but this component's targets — what the graft emits is
- * confined by construction (the graft's own record-scope filter stays).
+ * confined by construction (the graft still judges each pick at read time:
+ * section/read.ts getDataScratchEntries, the link rule of
+ * WC-2026-12-30-link-targets-not-project-scoped).
  * A drop leaves the others' ids as they are (withStableItemIds).
  */
 async function confineTemporalPicks(

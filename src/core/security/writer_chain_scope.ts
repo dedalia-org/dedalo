@@ -71,12 +71,15 @@
 
 import { isConsultationOnlySection } from '../concepts/section.ts';
 import type { ElementNode } from '../relations/element_registry.ts';
+import { engineOf } from '../relations/request_config/engine_select.ts';
+import { extractSqoSectionTipos } from '../relations/request_config/explicit.ts';
 import {
 	getPermissionGrant,
 	inheritSubdatumPermission,
 	isIndependentOfMain,
 	type Principal,
 } from './permissions.ts';
+import { declaredFilterPairsOf, slotPairsOf } from './read_floor.ts';
 
 /** What a verified writer-component scope opens (one read, one principal). */
 export interface WriterChainScope {
@@ -207,12 +210,15 @@ async function chainedComponentNode(
  * "what a component targets" for both scoped admissions.
  */
 export async function dedaloTargetsOf(node: ElementNode): Promise<string[]> {
-	const { extractSqoSectionTipos } = await import('../relations/request_config/explicit.ts');
-	const { engineOf } = await import('../relations/request_config/engine_select.ts');
+	return dedaloTargetsOfConfig(node.effectiveConfig);
+}
+
+/** {@link dedaloTargetsOf} for a config in hand (security/link_search.ts reads a source's own config too). */
+export async function dedaloTargetsOfConfig(config: readonly object[]): Promise<string[]> {
 	return [
 		...new Set(
-			node.effectiveConfig
-				.filter((item) => engineOf(item as never) === 'dedalo')
+			config
+				.filter((item) => engineOf(item) === 'dedalo')
 				.flatMap((item) => extractSqoSectionTipos(item)),
 		),
 	];
@@ -223,7 +229,6 @@ async function scopePairsOf(
 	node: ElementNode,
 	properties: unknown,
 ): Promise<{ columnPairs: Set<string>; filterPairs: Set<string> }> {
-	const { slotPairsOf, declaredFilterPairsOf } = await import('./read_floor.ts');
 	const columnPairs = slotPairsOf(node.effectiveConfig, COLUMN_SLOTS);
 	const filterPairs = new Set([...columnPairs, ...declaredFilterPairsOf(properties)]);
 	return { columnPairs, filterPairs };
@@ -345,6 +350,11 @@ export interface TargetSearchScope {
 	readonly columnPairs: ReadonlySet<string>;
 	/** The pairs the scoped FILTER / ORDER paths are limited to (WriterChainScope.filterPairs). */
 	readonly filterPairs: ReadonlySet<string>;
+	/**
+	 * The verified writer scope this was resolved from, so a later reader of the
+	 * same request (security/link_search.ts) does not resolve the chain again.
+	 */
+	readonly writerScope?: WriterChainScope;
 }
 
 /** The rqo pieces a scoped search is judged from. */
@@ -386,6 +396,7 @@ export async function resolveTargetSearchScope(
 		sections: new Set(request.ungranted),
 		columnPairs: scope.columnPairs,
 		filterPairs: scope.filterPairs,
+		writerScope: scope,
 	};
 }
 

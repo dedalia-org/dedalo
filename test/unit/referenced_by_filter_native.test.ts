@@ -1158,6 +1158,13 @@ let S_X: number;
 let S_Y: number;
 /** The string component the two-hop source filter reads (granted to the editor). */
 const T3_TEXT = 'test52';
+/**
+ * A test3 text the editor is granted and T3_PORTAL does NOT show. A hop through
+ * a link is free of the projects rule only for the fields the link shows (owner
+ * ruling 2026-12-30, WC-2026-12-30-link-targets-not-project-scoped), so THIS is
+ * the leaf the hop-ACL cases below ride; T3_TEXT (shown) is the lifted twin.
+ */
+const T3_UNSHOWN_TEXT = 'test162';
 const HOP_VALUE = 'zzrefbyhop';
 /**
  * THE UNDECLARED-KEY HALF (SEC-1 owner key, nothing hidden): a CRAWL_CREATE_SECTION
@@ -1303,7 +1310,10 @@ describe.if(DB_READY)('referenced_by leaf — a project-scoped persona', () => {
 		// The source-filter half: hop records carry the searched string.
 		const hopText = (project: number) => ({
 			relation: projectRelation(project),
-			string: { [T3_TEXT]: [{ id: 1, lang: 'lg-eng', value: `${HOP_VALUE} ${project}` }] },
+			string: {
+				[T3_TEXT]: [{ id: 1, lang: 'lg-eng', value: `${HOP_VALUE} ${project}` }],
+				[T3_UNSHOWN_TEXT]: [{ id: 1, lang: 'lg-nolan', value: `${HOP_VALUE} ${project}` }],
+			},
 		});
 		HOP_IN_A = await mintT3Columns(hopText(CRAWL_PROJECT_A));
 		HOP_IN_B = await mintT3Columns(hopText(CRAWL_PROJECT_B));
@@ -1463,8 +1473,12 @@ describe.if(DB_READY)('referenced_by leaf — a project-scoped persona', () => {
 		referenced_by: { section_tipo: [T3], filter: { $and: [personaLeaf()] } },
 	});
 
-	/** depth 1 with a TWO-HOP source filter (test80 → test52 begins with HOP_VALUE). */
-	const hopFilteredSource = () => ({
+	/**
+	 * depth 1 with a TWO-HOP source filter (test80 → a text that begins with
+	 * HOP_VALUE). The default leaf is one test80 does NOT show, so the hop keeps
+	 * the projects rule; `T3_TEXT` is the field test80 shows.
+	 */
+	const hopFilteredSource = (leafTipo: string = T3_UNSHOWN_TEXT) => ({
 		section_tipo: [T3],
 		filter_by_locators: [
 			{ section_tipo: T3, section_id: S_X },
@@ -1476,13 +1490,13 @@ describe.if(DB_READY)('referenced_by leaf — a project-scoped persona', () => {
 					q: `${HOP_VALUE}*`,
 					path: [
 						{ section_tipo: T3, component_tipo: T3_PORTAL },
-						{ section_tipo: T3, component_tipo: T3_TEXT },
+						{ section_tipo: T3, component_tipo: leafTipo },
 					],
 				},
 			],
 		},
 	});
-	const hopLeaf = (): Leaf => ({ referenced_by: hopFilteredSource() });
+	const hopLeaf = (leafTipo?: string): Leaf => ({ referenced_by: hopFilteredSource(leafTipo) });
 
 	test('editor, depth 2: the NESTED row set keeps the principal (an out-of-scope middle row contributes nothing)', async () => {
 		const asEditor = await scoped(editor, depth2Leaf());
@@ -1506,6 +1520,18 @@ describe.if(DB_READY)('referenced_by leaf — a project-scoped persona', () => {
 		const all = sorted([HOP_IN_A, TX, HOP_IN_B, TY]);
 		expect((await scoped(admin, hopLeaf())).ids).toEqual(all);
 		expect(sorted(await idsOf(targetSqo(T3, hopLeaf())))).toEqual(all);
+	});
+
+	test('editor, source FILTER through a field the hop link SHOWS: the project-B hop record matches', async () => {
+		// The ruling's other half: test80 shows test52, so S_Y matches through
+		// HOP_IN_B and its listable target TY is answered. HOP_IN_B itself is a
+		// project-B ROW: never a row of the editor's own list.
+		const asEditor = await scoped(editor, hopLeaf(T3_TEXT));
+		expect(asEditor.ids).toEqual(sorted([HOP_IN_A, TX, TY]));
+		expect(asEditor.count).toBe(3);
+		expect((await scoped(admin, hopLeaf(T3_TEXT))).ids).toEqual(
+			sorted([HOP_IN_A, TX, HOP_IN_B, TY]),
+		);
 	});
 
 	test('editor, SIBLING leaves at the same depth: their tokens never collide ($or unions, $and intersects)', async () => {

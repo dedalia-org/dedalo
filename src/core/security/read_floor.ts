@@ -66,16 +66,25 @@ import { isObjectLike } from '../concepts/guards.ts';
  * cell (tch197 → rsc1400) is floored by its EFFECTIVE config — its own config
  * plus the children its caller injects — when it names its caller instances
  * (`source.callers`) and the chain verifies (relations/caller_chain.ts, the
- * outermost element held by a PROFILE grant). See chainFloorPairsOf. Gate:
+ * outermost element held by a PROFILE grant). See chainedConfigOf. Gate:
  * test/unit/subdatum_permission_native.test.ts (E10). The client names the
  * chain on the autocomplete search of every nested cell (common.js
  * create_callers via build_rqo_search; client gate test_caller_chain.js); a
  * search without one is floored by the element's own map.
  */
 
+import { getEffectivePropertiesByTipo } from '../ontology/alias.ts';
 import { getModelByTipo, tipoBelongsToSection } from '../ontology/resolver.ts';
-import type { ScopedReadFloor } from './frontier_scope.ts';
-import { getPermissionGrant, type Principal } from './permissions.ts';
+import { ElementNodeRegistry } from '../relations/element_registry.ts';
+import type { ParsedRequestConfigItem } from '../relations/request_config/explicit.ts';
+import { currentDataLang } from '../resolve/request_lang.ts';
+import {
+	asLinkFloor,
+	isLinkFloor,
+	type LinkReadFloor,
+	type ScopedReadFloor,
+} from './frontier_scope.ts';
+import { getPermissionGrant, metadataComponentTipos, type Principal } from './permissions.ts';
 import {
 	currentRequestContext,
 	type RequestContext,
@@ -91,14 +100,42 @@ export interface ReadFloorSource {
 }
 
 /**
- * The floor for one search read, or undefined when there is none: no principal
- * (internal read — nothing is keyed), no component source, or a source the
- * caller holds no read grant on.
+ * The tipos EVERY record answers by tipo whatever section owns it: the audit
+ * pair dd199/dd200 + dd197/dd201 (record_metadata.ts) and the inverse-relations
+ * info component dd1596 (resolve/environment.ts
+ * DEDALO_SECTION_INFO_INVERSE_RELATIONS). They belong to no searched section,
+ * yet a row emits them from its own record. ONE statement for the two readers
+ * that ask "can a row of this section hold the component": the scoped column
+ * gate (section/read.ts) and the link search's bounds (link_search.ts).
  */
-export async function subdatumReadFloor(
+export const RECORD_WIDE_TIPOS: ReadonlySet<string> = new Set([
+	...metadataComponentTipos(),
+	'dd1596',
+]);
+
+/**
+ * A component source the server VERIFIED (module header, conditions 1-3) and
+ * the request_config(s) it is read through: its own, then, when it names a
+ * caller chain that verifies, its effective config in that cell. ONE
+ * verification for the two things built on it: the subdatum floor
+ * ({@link floorOfLinkSource}) and the link search (security/link_search.ts).
+ */
+export interface VerifiedLinkSource {
+	readonly sectionTipo: string;
+	readonly tipo: string;
+	readonly configs: readonly (readonly object[])[];
+	/** The component's effective properties (its declared sqo clauses are read off them). */
+	readonly properties: unknown;
+}
+
+/**
+ * The verified source of a read, or undefined: no principal (an internal read),
+ * no component source, or a source the caller's profile does not read.
+ */
+export async function verifiedLinkSource(
 	principal: Principal | undefined,
 	source: ReadFloorSource | undefined,
-): Promise<ReadonlySet<string> | undefined> {
+): Promise<VerifiedLinkSource | undefined> {
 	if (principal === undefined) return undefined;
 	const coordinates = componentSource(source);
 	if (coordinates === null) return undefined;
@@ -119,10 +156,21 @@ export async function subdatumReadFloor(
 		return undefined;
 	}
 	return asCaller(principal, async () => {
-		const chained = await chainFloorPairsOf(principal, coordinates, source?.callers);
-		const own = await floorPairsOf(coordinates.sectionTipo, coordinates.tipo);
-		return chained === null ? own : new Set([...own, ...chained]);
+		const chained = await chainedConfigOf(principal, coordinates, source?.callers);
+		const properties = await getEffectivePropertiesByTipo(coordinates.tipo);
+		const own = await ownConfigOf(coordinates.sectionTipo, coordinates.tipo, properties);
+		return { ...coordinates, configs: chained === null ? [own] : [own, chained], properties };
 	});
+}
+
+/** The subdatum floor of a verified source: every ddo of its configs, and its declared filter paths. */
+export function floorOfLinkSource(link: VerifiedLinkSource): ReadonlySet<string> {
+	const pairs = new Set<string>();
+	for (const config of link.configs) {
+		for (const item of config) addItemDdoPairs(pairs, item as ConfigItem);
+	}
+	addDeclaredFilterPairs(pairs, link.properties);
+	return pairs;
 }
 
 /**
@@ -180,9 +228,10 @@ function pairOnSections(pair: string, sections: ReadonlySet<string>): boolean {
  * chain's section root is gated like the section read) is in no effective
  * config, so it is never floored: the floor applies the same (d) rule the
  * cell does. A refused chain floors nothing of its own (null) — never more
- * than no chain.
+ * than no chain. Returns that effective config; the floor reads its pairs off it
+ * ({@link floorOfLinkSource}).
  *
- * Only a source the profile reads by its OWN pair reaches this (subdatumReadFloor
+ * Only a source the profile reads by its OWN pair reaches this (verifiedLinkSource
  * condition 2 — count has no Gate A, so a raised source must not be floored
  * here either); its own floor is always added to the chained one.
  *
@@ -195,14 +244,14 @@ function pairOnSections(pair: string, sections: ReadonlySet<string>): boolean {
  * header step 3), exactly as an unchained source does; else nothing is
  * floored (null).
  */
-async function chainFloorPairsOf(
+async function chainedConfigOf(
 	principal: Principal,
 	coordinates: { sectionTipo: string; tipo: string },
 	callers: unknown,
-): Promise<ReadonlySet<string> | null> {
+): Promise<readonly object[] | null> {
 	if (callers === undefined || callers === null) return null;
-	const { currentDataLang } = await import('../resolve/request_lang.ts');
 	const lang = currentDataLang();
+	// lazy:cycle the caller chain builds configs, whose search imports this floor
 	const { resolveCallerChain } = await import('../relations/caller_chain.ts');
 	const chain = await resolveCallerChain({
 		callers,
@@ -214,18 +263,13 @@ async function chainFloorPairsOf(
 	});
 	if (chain === null) return null;
 	if (!(await sectionRootedChainHeld(principal, callers, coordinates))) return null;
-	const node = await chainedSourceNode(chain, coordinates.sectionTipo, lang);
-	const pairs = new Set<string>();
-	for (const item of node.effectiveConfig) addItemDdoPairs(pairs, item as unknown as ConfigItem);
-	const { getEffectivePropertiesByTipo } = await import('../ontology/alias.ts');
-	addDeclaredFilterPairs(pairs, await getEffectivePropertiesByTipo(coordinates.tipo));
-	return pairs;
+	return (await chainedSourceNode(chain, coordinates.sectionTipo, lang)).effectiveConfig;
 }
 
 /**
  * For a VERIFIED chain rooted at a SECTION (`{tipo: S, section_tipo: S}`): the
  * outermost component (the second link, else the target) holds a PROFILE read
- * pair (chainFloorPairsOf). A component-rooted chain already passed it as its
+ * pair (chainedConfigOf). A component-rooted chain already passed it as its
  * root (authorizeRoot) — true.
  */
 async function sectionRootedChainHeld(
@@ -257,7 +301,7 @@ async function sectionRootedChainHeld(
  * read floor today; the forward keeps a future one noticed, not only counted
  * (gate: ontology_node_staged_config_native G5f — dropping it reddens).
  */
-function asCaller<T>(principal: Principal, fn: () => Promise<T>): Promise<T> {
+export function asCaller<T>(principal: Principal, fn: () => Promise<T>): Promise<T> {
 	const ambient = currentRequestContext();
 	if (ambient?.principal === principal) return fn();
 	const derived: RequestContext = {
@@ -300,6 +344,60 @@ export async function searchHopFloor(
 		return pairs;
 	});
 }
+
+/** A link floor that also carries the pairs the link names (the hops ask it). */
+interface NamedLinkFloor extends LinkReadFloor {
+	readonly linkPairs: ReadonlySet<string>;
+}
+
+/** `floor` as a link floor that names the pairs of its link (security/link_search.ts mints it). */
+export function namedLinkFloor(
+	floor: ReadonlySet<string> | undefined,
+	linkPairs: ReadonlySet<string>,
+): NamedLinkFloor {
+	return Object.assign(asLinkFloor(floor), { linkPairs });
+}
+
+/**
+ * The pairs the link of a link floor names, or undefined for any other floor.
+ * A link floor minted without them (a server-authored search: an option list's
+ * own filter, relations/datalist.ts) names exactly the pairs it is made of.
+ */
+export function linkPairsOf(
+	floor: ReadonlySet<string> | undefined,
+): ReadonlySet<string> | undefined {
+	if (floor === undefined || !isLinkFloor(floor)) return undefined;
+	return (floor as Partial<NamedLinkFloor>).linkPairs ?? floor;
+}
+
+/**
+ * WHAT A HOP COMPONENT SHOWS (WC-2026-12-30-link-targets-not-project-scoped;
+ * search/hop_scope.ts linkShowsStep): the pairs of the `show` slot of its
+ * effective request_config at each of `sources`, and nothing else. The floor
+ * above also holds what the config only searches by, hides, filters or orders
+ * by: fields the caller is never shown. A search through the link is free of
+ * the caller's projects for what the link SHOWS; lifting them for the rest
+ * would let a filter value tell hit from miss on a field of a record the
+ * caller cannot open. Same build, same principal, same sources as the floor.
+ */
+export async function searchHopShown(
+	principal: Principal,
+	hopComponent: string,
+	sources: readonly string[],
+): Promise<ReadonlySet<string>> {
+	return asCaller(principal, async () => {
+		const properties = await getEffectivePropertiesByTipo(hopComponent);
+		const pairs = new Set<string>();
+		for (const source of new Set(sources)) {
+			const config = await ownConfigOf(source, hopComponent, properties);
+			for (const pair of slotPairsOf(config, SHOWN_SLOTS)) pairs.add(pair);
+		}
+		return pairs;
+	});
+}
+
+/** The one slot whose fields a link puts in front of the caller. */
+const SHOWN_SLOTS = ['show'] as const;
 
 /**
  * The component half of {@link profileReadPair}: the caller's PROFILE (or the
@@ -349,22 +447,32 @@ async function isComponentTipo(tipo: string): Promise<boolean> {
 }
 
 /**
- * The pair set of one component source's request_config, as built for the
- * principal in scope (see `asCaller`). Never cached: the value is
- * principal-dependent (module header).
+ * One component source's OWN request_config, as built for the principal in
+ * scope (see `asCaller`). Never cached: the value is principal-dependent
+ * (module header).
  */
-async function floorPairsOf(sectionTipo: string, tipo: string): Promise<ReadonlySet<string>> {
-	const pairs = new Set<string>();
-	const { getEffectivePropertiesByTipo } = await import('../ontology/alias.ts');
-	const properties = await getEffectivePropertiesByTipo(tipo);
+export async function ownConfigOf(
+	sectionTipo: string,
+	tipo: string,
+	properties: unknown,
+): Promise<ParsedRequestConfigItem[]> {
+	// lazy:cycle the config builder reaches the search, whose component key imports this floor
 	const { buildRequestConfigForElement } = await import('../relations/request_config/build.ts');
-	const items = await buildRequestConfigForElement(properties ?? null, {
+	return buildRequestConfigForElement(properties ?? null, {
 		ownerTipo: tipo,
 		ownerSectionTipo: sectionTipo,
 		mode: 'edit',
 		ownerIsSection: false,
 	});
-	for (const item of items) addItemDdoPairs(pairs, item);
+}
+
+/** The pair set of one component source's own request_config and declared filter paths. */
+async function floorPairsOf(sectionTipo: string, tipo: string): Promise<ReadonlySet<string>> {
+	const pairs = new Set<string>();
+	const properties = await getEffectivePropertiesByTipo(tipo);
+	for (const item of await ownConfigOf(sectionTipo, tipo, properties)) {
+		addItemDdoPairs(pairs, item as ConfigItem);
+	}
 	addDeclaredFilterPairs(pairs, properties);
 	return pairs;
 }
@@ -379,8 +487,8 @@ async function chainedSourceNode(
 	sectionTipo: string,
 	lang: string,
 ): Promise<import('../relations/element_registry.ts').ElementNode> {
+	// lazy:cycle the element node builds configs, whose search imports this floor
 	const { resolveElement } = await import('../relations/element_node.ts');
-	const { ElementNodeRegistry } = await import('../relations/element_registry.ts');
 	const declaredMode = chain.line.mode;
 	return resolveElement({
 		ddo: chain.line,
@@ -484,7 +592,7 @@ function addDeclaredFilterPairs(pairs: Set<string>, properties: unknown): void {
 }
 
 /** The raw `source.request_config[].sqo` objects of a node's properties. */
-function declaredSqos(properties: unknown): object[] {
+export function declaredSqos(properties: unknown): object[] {
 	const config = (properties as { source?: { request_config?: unknown } } | null)?.source
 		?.request_config;
 	if (!Array.isArray(config)) return [];

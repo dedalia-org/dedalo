@@ -30,7 +30,10 @@
  * (src/core/security/frontier_scope.ts, property 3):
  *
  *   SEARCH     a two-hop filter path whose leaf reads the hidden record's
- *              component. Hit and miss must be the same answer.
+ *              component. Hit and miss must be the same answer. The leaf is a
+ *              field the hop link does NOT show; the field it shows is served
+ *              through the link since
+ *              WC-2026-12-30-link-targets-not-project-scoped (the "field the link SHOWS" twins, search and export).
  *   EXPORT     a tool_export ddo path across the same hop. The export THROWS
  *              `perm.denied` — a deliverable is never quietly short — so its
  *              serialized answer is the refusal itself, which is identical for
@@ -110,8 +113,17 @@ const SECTION_TABLE = 'matrix_test';
 const FILTER_COMPONENT = 'test101';
 /** component_relation_related — the HOP that stores the frontier locator. */
 const HOP_COMPONENT = 'test54';
-/** component_input_text — the LEAF that holds the sentinel. */
-const LEAF_COMPONENT = 'test52';
+/**
+ * component_input_text — the LEAF that holds the sentinel: one the scoped caller is
+ * GRANTED and the hop component does NOT show (test54's request_config names test52
+ * only). Owner ruling 2026-12-30 (WC-2026-12-30-link-targets-not-project-scoped): a
+ * link shows what it shows of a target whatever its project, so the frontier this
+ * file guards is a field of the hidden record the link does not show — that one must
+ * stay invisible on every surface. Not translatable: stored under lg-nolan.
+ */
+const LEAF_COMPONENT = 'test162';
+/** The field test54 SHOWS: the ruling's other half, pinned by the twins below. */
+const SHOWN_LEAF = 'test52';
 
 const SCOPED_USER_ID = 932001;
 const ADMIN_USER_ID = 932002;
@@ -248,6 +260,7 @@ async function install(): Promise<void> {
 				grant(2, SECTION, HOP_COMPONENT, 2),
 				grant(3, SECTION, LEAF_COMPONENT, 2),
 				grant(4, SECTION, FILTER_COMPONENT, 2),
+				grant(6, SECTION, SHOWN_LEAF, 2),
 				grant(5, ZZDIF_SECTION, ZZDIF_SECTION, 2),
 			],
 		},
@@ -260,6 +273,7 @@ async function install(): Promise<void> {
 				grant(2, SECTION, HOP_COMPONENT, 3),
 				grant(3, SECTION, LEAF_COMPONENT, 3),
 				grant(4, SECTION, FILTER_COMPONENT, 3),
+				grant(7, SECTION, SHOWN_LEAF, 3),
 				grant(5, ZZDIF_SECTION, ZZDIF_SECTION, 3),
 				grant(6, ZZDIF_LINKED_SECTION, ZZDIF_LINKED_SECTION, 3),
 			],
@@ -295,16 +309,24 @@ async function install(): Promise<void> {
 			[FILTER_COMPONENT]: inProject(MY_PROJECT_ID),
 			[HOP_COMPONENT]: [locator(HOP_COMPONENT, SECTION, HIDDEN_ID)],
 		},
-		string: { [LEAF_COMPONENT]: [{ id: 1, lang: 'lg-eng', value: `${STEM} main` }] },
+		string: { [LEAF_COMPONENT]: [{ id: 1, lang: 'lg-nolan', value: `${STEM} main` }] },
 		data: { label: `${STEM} main`, section_tipo: SECTION },
 	});
 	await insertScratch(SECTION_TABLE, SECTION, HIDDEN_ID, {
 		relation: { [FILTER_COMPONENT]: inProject(OTHER_PROJECT_ID) },
-		string: { [LEAF_COMPONENT]: [{ id: 1, lang: 'lg-eng', value: SENTINEL_ALPHA }] },
+		string: sentinelColumns(SENTINEL_ALPHA),
 		data: { label: `${STEM} hidden`, section_tipo: SECTION },
 	});
 
 	clearCaches();
+}
+
+/** The hidden record's two leaves, both holding the sentinel: the unshown one and the shown one. */
+function sentinelColumns(value: string): Record<string, unknown> {
+	return {
+		[LEAF_COMPONENT]: [{ id: 1, lang: 'lg-nolan', value }],
+		[SHOWN_LEAF]: [{ id: 1, lang: 'lg-eng', value }],
+	};
 }
 
 /** Write one sentinel into the record the caller may not read. */
@@ -312,7 +334,7 @@ async function setHiddenValue(value: string): Promise<void> {
 	const updated = (await sql.unsafe(
 		`UPDATE "${SECTION_TABLE}" SET "string" = $1::text::jsonb
 		 WHERE section_tipo = $2 AND section_id = $3 RETURNING section_id`,
-		[encodeForJsonb({ [LEAF_COMPONENT]: [{ id: 1, lang: 'lg-eng', value }] }), SECTION, HIDDEN_ID],
+		[encodeForJsonb(sentinelColumns(value)), SECTION, HIDDEN_ID],
 	)) as unknown[];
 	if (updated.length !== 1) {
 		throw new Error(
@@ -344,7 +366,11 @@ async function setLinkedValue(value: string): Promise<void> {
 // be inside them.
 
 /** SEARCH: a two-hop filter whose leaf probes the hidden value. */
-async function searchAnswer(principal: Principal, probe: string): Promise<string> {
+async function searchAnswer(
+	principal: Principal,
+	probe: string,
+	leaf: string = LEAF_COMPONENT,
+): Promise<string> {
 	const sqo = sanitizeClientSqo({
 		section_tipo: [SECTION],
 		limit: 50,
@@ -355,7 +381,7 @@ async function searchAnswer(principal: Principal, probe: string): Promise<string
 					q: probe,
 					path: [
 						{ section_tipo: SECTION, component_tipo: HOP_COMPONENT },
-						{ section_tipo: SECTION, component_tipo: LEAF_COMPONENT },
+						{ section_tipo: SECTION, component_tipo: leaf },
 					],
 				},
 			],
@@ -373,7 +399,7 @@ const contextOf = (options: Record<string, unknown>, principal: Principal): Tool
 	({ principal, userId: principal.userId, options, background: false }) as ToolActionContext;
 
 /** EXPORT: the same hop as a tool_export ddo path over the MAIN record. */
-async function exportAnswer(principal: Principal): Promise<string> {
+async function exportAnswer(principal: Principal, leaf: string = LEAF_COMPONENT): Promise<string> {
 	const options = {
 		section_tipo: SECTION,
 		lang: 'lg-eng',
@@ -383,7 +409,7 @@ async function exportAnswer(principal: Principal): Promise<string> {
 			{
 				path: [
 					{ section_tipo: SECTION, component_tipo: HOP_COMPONENT },
-					{ section_tipo: SECTION, component_tipo: LEAF_COMPONENT },
+					{ section_tipo: SECTION, component_tipo: leaf },
 				],
 			},
 		],
@@ -492,6 +518,26 @@ describe.if(DB_READY)('THE FRONTIER CLASS — a hidden value is invisible on eve
 			'the admin probes did not differ — the probe measures nothing and the scoped equality above is vacuous',
 		).not.toBe(adminBravo);
 		expect(adminAlpha).toContain(String(MAIN_ID));
+	}, 120_000);
+
+	test('SEARCH, the field the link SHOWS: the scoped caller matches it through the link (WC-2026-12-30)', async () => {
+		// The ruling's other half: test54 shows test52, so a search through test54
+		// matches that field of a target of another project — the same value the
+		// test54 cell of MAIN shows her. The hidden record is still no row of hers.
+		const [alpha, bravo] = await bothSentinels(setHiddenValue, () =>
+			searchAnswer(SCOPED, `'${SENTINEL_ALPHA}'`, SHOWN_LEAF),
+		);
+		expect(alpha).toBe(`[${MAIN_ID}]`);
+		expect(bravo).toBe('[]');
+	}, 120_000);
+
+	test('EXPORT, the field the link SHOWS: the scoped caller exports what the link shows (WC-2026-12-30)', async () => {
+		const [alpha, bravo] = await bothSentinels(setHiddenValue, () =>
+			exportAnswer(SCOPED, SHOWN_LEAF),
+		);
+		expect(alpha.startsWith('OK:')).toBe(true);
+		expect(alpha).toContain(SENTINEL_ALPHA);
+		expect(bravo).toContain(SENTINEL_BRAVO);
 	}, 120_000);
 
 	test('EXPORT: the two sentinels give the scoped caller ONE answer, and the admin TWO', async () => {

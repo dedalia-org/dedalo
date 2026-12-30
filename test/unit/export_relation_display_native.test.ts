@@ -56,6 +56,8 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { encodeForJsonb } from '../../src/core/db/json_codec.ts';
 import { sql } from '../../src/core/db/postgres.ts';
+import { getLabels } from '../../src/core/labels/catalog.ts';
+import { currentApplicationLang } from '../../src/core/resolve/request_lang.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
 import { isRecordInScope } from '../../src/core/security/record_scope.ts';
 import {
@@ -644,9 +646,6 @@ interface ExportCall {
 
 /** The plain column a shape exports (WC-008 compact = the portal). */
 const columnOf = (shape: Shape): string => (shape === 'compact' ? REL_P : REL_A);
-/** Its label, as perm.export_column_out_of_scope names it. */
-const columnLabelOf = (shape: Shape): string =>
-	shape === 'compact' ? 'zz ed compact' : 'zz ed main';
 
 function exportOptions(call: ExportCall): Record<string, unknown> {
 	const host = call.host ?? H;
@@ -726,6 +725,65 @@ function exportedValues(answer: string): string[] {
 	return [...out].sort();
 }
 
+/** The cells of an OK answer, row by row (column ordinals as emitted). */
+function rowsOf(answer: string): unknown[] {
+	expect(answer.startsWith('OK:'), answer).toBe(true);
+	const data = JSON.parse(answer.slice('OK:'.length)) as { rows?: { c?: unknown }[] };
+	return (data.rows ?? []).map((row) => row.c);
+}
+
+/**
+ * THE dd478 OUTCOME (owner ruling 2026-12-30): a target the caller's own record
+ * list keeps back, reached through a link that shows what the export reads
+ * there, is the opaque `restricted` marker (the run's interface language) —
+ * the export answers, carries none of `secrets` (each one present in `open`,
+ * the same export without the list), and adds nothing `open` did not hold.
+ */
+async function expectWithheldMarker(
+	answer: string,
+	open: string,
+	secrets: string[],
+): Promise<void> {
+	const marker = (await getLabels(currentApplicationLang())).restricted ?? '';
+	expect(marker).not.toBe('');
+	const values = exportedValues(answer);
+	expect(values).toContain(marker);
+	expect(secrets.length).toBeGreaterThan(0);
+	for (const secret of secrets) {
+		expect(open, `non-vacuity: the open export holds ${secret}`).toContain(secret);
+		expect(answer).not.toContain(secret);
+	}
+	const allowed = new Set([...exportedValues(open), marker]);
+	for (const value of values) expect(allowed.has(value), value).toBe(true);
+}
+
+/**
+ * Run `fn` while `principal` carries a dd478 record list (component_filter_records
+ * on their dd128 row), then take it away again — the list that withholds a record
+ * everywhere, from a link too.
+ */
+async function withRecordList(
+	principal: Principal,
+	entries: { id: number; tipo: string; value: number[] }[],
+	fn: () => Promise<void>,
+): Promise<void> {
+	const write = async (list: unknown): Promise<void> => {
+		const updated = (await sql.unsafe(
+			`UPDATE matrix_users SET misc = $1::text::jsonb
+			 WHERE section_tipo = 'dd128' AND section_id = $2 RETURNING section_id`,
+			[encodeForJsonb(list), principal.userId],
+		)) as unknown[];
+		if (updated.length !== 1) throw new Error('withRecordList: the user row is missing');
+		clearFrontierIdentityCaches();
+	};
+	await write({ dd478: entries });
+	try {
+		await fn();
+	} finally {
+		await write(null);
+	}
+}
+
 const refusedBy = (column: string): string => `REFUSED:${REFUSAL}:${JSON.stringify({ column })}`;
 
 const SHAPES: readonly Shape[] = ['value', 'fanout', 'compact', 'rows', 'columns'];
@@ -787,16 +845,24 @@ describe.if(DB_READY)('a relation column exports exactly its display (D4)', () =
 			});
 		}
 
-		test('the JOB keeps the full law beyond the display: a path into the target THROWS', async () => {
+		// FLIPPED 2026-12-30 (WC-2026-12-30-link-targets-not-project-scoped): a path
+		// into the target crosses for a field the link SHOWS (T_LABEL is in REL_A's
+		// config); a field it does not show keeps the full law.
+		test('the JOB: a path into the target exports a field the link shows, and THROWS for one it does not', async () => {
 			await writeRecords();
-			const path = [
+			const pathTo = (field: string) => [
 				{ section_tipo: H, component_tipo: REL_A },
-				{ section_tipo: T, component_tipo: T_LABEL },
+				{ section_tipo: T, component_tipo: field },
 			];
 			await identity.setScopedGrants(PATH_GRANTS);
 			try {
-				expect(await jobAnswer(identity.scoped, { shape: 'value', path })).toBe(
-					refusedBy('zz ed main > zz ed label'),
+				expect(
+					exportedValues(
+						await jobAnswer(identity.scoped, { shape: 'value', path: pathTo(T_LABEL) }),
+					),
+				).toEqual([VALUE.t1]);
+				expect(await jobAnswer(identity.scoped, { shape: 'value', path: pathTo(T_HIDDEN) })).toBe(
+					refusedBy('zz ed main > zz ed hidden'),
 				);
 			} finally {
 				await identity.setScopedGrants(SCOPED_GRANTS);
@@ -825,17 +891,30 @@ describe.if(DB_READY)('a relation column exports exactly its display (D4)', () =
 				expect(scoped).not.toContain(VALUE.hidden);
 			});
 
-			test(`${shape}: t#1 shown with its LABEL, reached for its HIDDEN field (shown only at its siblings) THROWS`, async () => {
+			// FLIPPED 2026-12-30 (WC-2026-12-30-link-targets-not-project-scoped): t#1 is
+			// a target of t#2's T_SELF link, and T_SELF shows T_HIDDEN. The nested list
+			// cell paging to its first target is how the screen draws the link, not
+			// what the link shows — the export carries every target, as the admin's.
+			test(`${shape}: t#1 reached again under t#2's link for the field THAT link shows → exported, == the admin's`, async () => {
 				await writeSelfRecords(true);
-				// the read shows t#1 (label) and T_HIDDEN (at t#3 / t#4) — never t#1's hidden field
-				const shown = displayedValues(await sectionReadItems(identity.scoped), REL_S);
-				expect(shown).toContain(VALUE.t1);
-				expect(shown).toContain(VALUE.t3hidden);
-				expect(shown).not.toContain(VALUE.hidden);
-				expect(await exportAnswer(identity.scoped, { shape, path })).toBe(refusedBy('zz ed self'));
+				const scoped = await exportAnswer(identity.scoped, { shape, path });
 				const admin = await exportAnswer(identity.admin, { shape, path });
 				expect(admin).toContain(VALUE.hidden);
+				expect(exportedValues(scoped)).toEqual(exportedValues(admin));
 			});
+
+			for (const who of ['scoped', 'admin'] as const) {
+				test(`${shape}: dd478 twin (${who}) — the record list leaves t#1 out: the marker in its place, nothing of t#1`, async () => {
+					await writeSelfRecords(true);
+					const open = await exportAnswer(identity[who], { shape, path });
+					await withRecordList(identity[who], [{ id: 1, tipo: T, value: [2, 3, 4] }], async () => {
+						await expectWithheldMarker(await exportAnswer(identity[who], { shape, path }), open, [
+							VALUE.t1,
+							VALUE.hidden,
+						]);
+					});
+				});
+			}
 		}
 	});
 
@@ -844,7 +923,6 @@ describe.if(DB_READY)('a relation column exports exactly its display (D4)', () =
 		// the only door in that shape; value/fanout also cross in the fan-out)
 		for (const shape of ['value', 'fanout', 'compact'] as const) {
 			const column = shape === 'compact' ? REL_FP : REL_F;
-			const label = shape === 'compact' ? 'zz ed framed compact' : 'zz ed framed';
 			const path = [{ section_tipo: H, component_tipo: column }];
 			test(`${shape}: a frame the read shows at t#1 exports, == the read`, async () => {
 				await writeFramedRecords();
@@ -855,67 +933,110 @@ describe.if(DB_READY)('a relation column exports exactly its display (D4)', () =
 				expect(exportedValues(await exportAnswer(identity.admin, { shape, path }))).toEqual(shown);
 			});
 
-			test(`${shape}: a frame paired to a main item the nested cell does NOT show THROWS`, async () => {
+			// FLIPPED 2026-12-30 (WC-2026-12-30-link-targets-not-project-scoped): the
+			// frame slot is a field t#1's link shows, whichever of its items the
+			// nested list cell happens to draw.
+			test(`${shape}: a frame paired to a main item the nested cell does NOT draw`, async () => {
 				await writeFramedRecords(true);
-				// every record is displayed somewhere (u#2 under t#2), but t#1's frame
-				// for its SECOND item is not: the read emits t#1's slot without it
-				const shown = displayedValues(await sectionReadItems(identity.scoped), column);
-				expect(shown).toEqual([VALUE.t1, VALUE.t2, VALUE.u1, VALUE.u2].sort());
-				expect(await exportAnswer(identity.scoped, { shape, path })).toBe(refusedBy(label));
+				const scoped = await exportAnswer(identity.scoped, { shape, path });
 				const admin = await exportAnswer(identity.admin, { shape, path });
 				expect(admin.startsWith('OK:'), admin).toBe(true);
+				expect(exportedValues(scoped)).toEqual(exportedValues(admin));
+			});
+
+			test(`${shape}: dd478 twin — a frame target the caller's record list leaves out: the marker, not its value`, async () => {
+				await writeFramedRecords(true);
+				const open = await exportAnswer(identity.scoped, { shape, path });
+				await withRecordList(identity.scoped, [{ id: 1, tipo: U, value: [2] }], async () => {
+					await expectWithheldMarker(await exportAnswer(identity.scoped, { shape, path }), open, [
+						VALUE.u1,
+					]);
+				});
 			});
 		}
 	});
 
-	describe('(b) a declared path INTO the target keeps the full law', () => {
+	// FLIPPED 2026-12-30 (WC-2026-12-30-link-targets-not-project-scoped): a field the
+	// link SHOWS is exported through the declared path; one it does not show keeps
+	// the full law.
+	describe('(b) a declared path INTO the target: a shown field crosses, an unshown one keeps the full law', () => {
 		beforeAll(() => identity.setScopedGrants(PATH_GRANTS));
 		afterAll(() => identity.setScopedGrants(SCOPED_GRANTS));
 
-		const INTO: { name: string; field: string; label: string }[] = [
-			{ name: 'a target field OUTSIDE the display', field: T_HIDDEN, label: 'zz ed hidden' },
-			{ name: 'a target field INSIDE the display', field: T_LABEL, label: 'zz ed label' },
+		const INTO: { name: string; field: string; label: string; shown: boolean }[] = [
+			{
+				name: 'a target field the link does NOT show',
+				field: T_HIDDEN,
+				label: 'zz ed hidden',
+				shown: false,
+			},
+			{ name: 'a target field the link SHOWS', field: T_LABEL, label: 'zz ed label', shown: true },
 		];
 		for (const into of INTO) {
+			const path = [
+				{ section_tipo: H, component_tipo: REL_A },
+				{ section_tipo: T, component_tipo: into.field },
+			];
 			for (const shape of ['value', 'fanout'] as const) {
-				test(`${shape}: ${into.name} THROWS by its column; admin exports it`, async () => {
+				const outcome = into.shown ? 'is exported, == the admin’s' : 'THROWS by its column';
+				test(`${shape}: ${into.name} ${outcome}; admin exports it`, async () => {
 					await writeRecords();
-					const path = [
-						{ section_tipo: H, component_tipo: REL_A },
-						{ section_tipo: T, component_tipo: into.field },
-					];
-					expect(await exportAnswer(identity.scoped, { shape, path })).toBe(
-						refusedBy(`zz ed main > ${into.label}`),
-					);
+					const scoped = await exportAnswer(identity.scoped, { shape, path });
 					const admin = await exportAnswer(identity.admin, { shape, path });
 					expect(admin).toContain(into.field === T_HIDDEN ? VALUE.hidden : VALUE.t1);
+					expect(scoped).toBe(into.shown ? admin : refusedBy(`zz ed main > ${into.label}`));
+				});
+			}
+			// dd478: the marker stands in for a withheld target ONLY where the link
+			// shows the field; an unshown field keeps the refusal.
+			for (const who of ['scoped', 'admin'] as const) {
+				const twin = into.shown ? 'the marker, not its value' : 'still THROWS by its column';
+				test(`dd478 twin (${who}) — ${into.name}: the record list leaves t#1 out → ${twin}`, async () => {
+					await writeRecords();
+					const open = await exportAnswer(identity.admin, { shape: 'value', path });
+					await withRecordList(identity[who], [{ id: 1, tipo: T, value: [2] }], async () => {
+						const answer = await exportAnswer(identity[who], { shape: 'value', path });
+						if (into.shown) await expectWithheldMarker(answer, open, [VALUE.t1]);
+						else expect(answer).toBe(refusedBy(`zz ed main > ${into.label}`));
+					});
 				});
 			}
 		}
 	});
 
-	describe('(c) the parents chain keeps the full law — even for an ancestor the column displays', () => {
+	// CHANGED 2026-12-30 (security review, WC-2026-12-30-link-targets-not-project-scoped):
+	// t#1 is exported through its link, and its hierarchy is not a field the link
+	// shows — the chain is OMITTED for a target the caller cannot cross under the
+	// full record law (before: the whole export threw on the ancestor's crossing).
+	describe('(c) the parents chain is beyond the link and the display — omitted, never exported', () => {
 		for (const shape of ['value', 'fanout', 'compact'] as const) {
-			test(`${shape}: scoped THROWS by the column; admin carries the chain`, async () => {
+			test(`${shape}: scoped exports the column WITHOUT the chain; admin carries the chain`, async () => {
 				await writeRecords({ linkParent: true });
-				// the ancestor t#2 IS displayed (the column lists it) — the chain still refuses
 				const shown = displayedValues(await sectionReadItems(identity.scoped), columnOf(shape));
 				expect(shown).toContain(VALUE.t2);
-				expect(exportedValues(await exportAnswer(identity.scoped, { shape }))).toEqual(shown);
-				expect(await exportAnswer(identity.scoped, { shape, withParents: true })).toBe(
-					refusedBy(columnLabelOf(shape)),
-				);
+				const plain = await exportAnswer(identity.scoped, { shape });
+				expect(exportedValues(plain)).toEqual(shown);
+				// asking for the parents adds NOTHING for this caller: t#2 (t#1's
+				// ancestor, and a target of its own) is named as often as without it
+				const named = (answer: string): number =>
+					JSON.stringify(rowsOf(answer)).split(VALUE.t2).length - 1;
+				const scoped = await exportAnswer(identity.scoped, { shape, withParents: true });
+				expect(exportedValues(scoped)).toEqual(shown);
+				expect(named(scoped)).toBe(named(plain));
+				// the admin's export carries the chain: t#2 once more, as t#1's ancestor
 				const admin = await exportAnswer(identity.admin, { shape, withParents: true });
-				expect(admin.startsWith('OK:'), admin).toBe(true);
-				expect(admin).toContain(VALUE.t2);
+				expect(named(admin)).toBe(named(plain) + 1);
 			});
 		}
 	});
 
-	describe('beyond the display: each half of the predicate is the only guard of its case', () => {
-		// A displayed record read for a component the read does NOT show: HI
+	describe('beyond the display: the link’s own config, the computed relations, the dd478 list', () => {
+		// FLIPPED 2026-12-30 (WC-2026-12-30-link-targets-not-project-scoped). HI
 		// injects [T_LABEL] under each column; their OWN config also names
-		// T_HIDDEN. The section map's STEP 11 drops an injected line the persona
+		// T_HIDDEN. The export walks the column's own config (as it always has for
+		// a target in the caller's projects), and what the link shows is that
+		// config: the out-of-project target now exports like an in-project one.
+		// The section map's STEP 11 drops an injected line the persona
 		// holds 0 on (the map then falls back to the column's own, wider config),
 		// so the injected field is granted — the target RECORD stays out of scope.
 		// Both walks: the fan-out (autocomplete, value + grid_value) and the
@@ -938,7 +1059,7 @@ describe.if(DB_READY)('a relation column exports exactly its display (D4)', () =
 			},
 		];
 		for (const injected of INJECTED_CASES) {
-			test(`${injected.label}: a displayed record read for a component the read does NOT show → THROWS`, async () => {
+			test(`${injected.label}: a displayed record read for a field of the link's OWN config → exported, == the admin's; a dd478 list leaving it out gives the marker`, async () => {
 				await writeRecords();
 				const path = [{ section_tipo: HI, component_tipo: injected.column }];
 				await identity.setScopedGrants([
@@ -949,9 +1070,23 @@ describe.if(DB_READY)('a relation column exports exactly its display (D4)', () =
 					const items = await sectionReadItems(identity.scoped, HI);
 					expect(displayedValues(items, injected.column, HI)).toEqual([VALUE.t1]);
 					for (const shape of injected.shapes) {
-						expect(await exportAnswer(identity.scoped, { shape, host: HI, path })).toBe(
-							refusedBy(injected.label),
+						const scoped = await exportAnswer(identity.scoped, { shape, host: HI, path });
+						expect(scoped).toContain(VALUE.hidden);
+						expect(exportedValues(scoped)).toEqual(
+							exportedValues(await exportAnswer(identity.admin, { shape, host: HI, path })),
 						);
+					}
+					// the hard limit: the caller's own record list still withholds t#1 —
+					// the marker stands in its place, nothing of the record leaves
+					for (const shape of injected.shapes) {
+						const open = await exportAnswer(identity.scoped, { shape, host: HI, path });
+						await withRecordList(identity.scoped, [{ id: 1, tipo: T, value: [2] }], async () => {
+							await expectWithheldMarker(
+								await exportAnswer(identity.scoped, { shape, host: HI, path }),
+								open,
+								[VALUE.hidden],
+							);
+						});
 					}
 				} finally {
 					await identity.setScopedGrants(SCOPED_GRANTS);
@@ -1017,16 +1152,26 @@ describe.if(DB_READY)('a relation column exports exactly its display (D4)', () =
 			});
 		}
 
-		test('a record the read does NOT expand (a nested list cell’s second target) → THROWS by the column', async () => {
+		// FLIPPED 2026-12-30 (WC-2026-12-30-link-targets-not-project-scoped): u#2 is
+		// a target of t#1's T_REL link, which shows U_LABEL — exported, whichever
+		// target the nested list cell draws.
+		test('a nested link’s second target (the list cell draws the first) → exported, == the admin’s; a dd478 list leaving it out gives the marker', async () => {
 			await writeRecords({ secondDeep: true });
-			const shown = displayedValues(await sectionReadItems(identity.scoped), REL_A);
-			expect(shown).toEqual([VALUE.u1, VALUE.t1].sort());
-			expect(shown).not.toContain(VALUE.u2);
 			for (const shape of ['value', 'fanout'] as const) {
-				expect(await exportAnswer(identity.scoped, { shape })).toBe(refusedBy('zz ed main'));
+				const scoped = await exportAnswer(identity.scoped, { shape });
+				expect(scoped).toContain(VALUE.u2);
+				expect(exportedValues(scoped)).toEqual(
+					exportedValues(await exportAnswer(identity.admin, { shape })),
+				);
 			}
-			const admin = await exportAnswer(identity.admin, { shape: 'value' });
-			expect(admin).toContain(VALUE.u2);
+			for (const shape of ['value', 'fanout'] as const) {
+				const open = await exportAnswer(identity.scoped, { shape });
+				await withRecordList(identity.scoped, [{ id: 1, tipo: U, value: [1] }], async () => {
+					await expectWithheldMarker(await exportAnswer(identity.scoped, { shape }), open, [
+						VALUE.u2,
+					]);
+				});
+			}
 		});
 	});
 

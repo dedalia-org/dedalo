@@ -134,3 +134,7 @@ entry — RED before).
   to a deleted target is still blank". RED before: 2.
 - `labels_tripwire`: the `restricted` key defined in the master and all 17
   catalogs.
+
+## Addendum 2026-12-30 — link targets are not limited by projects
+
+C6 no longer covers a target of another project, nor one outside the record's `fixed_filter`: both show their real label. The marker is left for a target the reader's `dd478` list withholds. See `WC-2026-12-30-link-targets-not-project-scoped`.

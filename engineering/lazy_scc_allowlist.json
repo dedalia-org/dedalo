@@ -52,6 +52,7 @@
 				"src/core/relations/order_locators.ts",
 				"src/core/relations/parent.ts",
 				"src/core/relations/parent_link_rule.ts",
+				"src/core/relations/picked_link_targets.ts",
 				"src/core/relations/picker_constraint.ts",
 				"src/core/relations/registry.ts",
 				"src/core/relations/related.ts",
@@ -69,6 +70,7 @@
 				"src/core/relations/request_config/search_display_paths.ts",
 				"src/core/relations/request_config/target_sources.ts",
 				"src/core/relations/save.ts",
+				"src/core/relations/server_shown_child.ts",
 				"src/core/resolve/dd_info.ts",
 				"src/core/resolve/read_tm.ts",
 				"src/core/resolve/related_sections.ts",
@@ -115,6 +117,7 @@
 				"src/core/security/added_relation_locators.ts",
 				"src/core/security/auth.ts",
 				"src/core/security/frontier_scope.ts",
+				"src/core/security/link_search.ts",
 				"src/core/security/permissions.ts",
 				"src/core/security/read_door.ts",
 				"src/core/security/read_floor.ts",
@@ -123,6 +126,7 @@
 				"src/core/security/revocation.ts",
 				"src/core/security/search_element_grant.ts",
 				"src/core/security/write_door.ts",
+				"src/core/security/writer_chain_scope.ts",
 				"src/core/tm_record/frame_as_of.ts",
 				"src/core/tm_record/lane_state.ts",
 				"src/core/tm_record/tm_record.ts",
@@ -273,8 +277,6 @@
 				"src/core/section/read.ts -> src/core/relations/request_config/from_rqo.ts",
 				"src/core/section/read.ts -> src/core/section/list_definitions/time_machine_list.ts",
 				"src/core/section/read.ts -> src/core/section_record/index.ts",
-				"src/core/section/read.ts -> src/core/security/read_floor.ts",
-				"src/core/section/read.ts -> src/core/security/record_scope.ts",
 				"src/core/section/read.ts -> src/core/tm_record/frame_as_of.ts",
 				"src/core/section/read.ts -> src/core/tm_record/lane_state.ts",
 				"src/core/section/read_source.ts -> src/core/resolve/read_tm.ts",
@@ -328,12 +330,14 @@
 				"src/core/security/revocation.ts -> src/core/security/auth.ts",
 				"src/core/security/revocation.ts -> src/core/security/permissions.ts",
 				"src/core/security/write_door.ts -> src/core/section/record/stored_members.ts",
+				"src/core/security/writer_chain_scope.ts -> src/core/relations/caller_chain.ts",
+				"src/core/security/writer_chain_scope.ts -> src/core/relations/element_node.ts",
 				"src/core/tm_record/frame_as_of.ts -> src/core/section/list_definitions/time_machine_list.ts",
 				"src/core/ts_object/term_resolver.ts -> src/core/resolve/relation_list.ts",
 				"src/core/ts_object/ts_object.ts -> src/core/relations/models/relation_index.ts",
 				"src/diffusion/plan/cache.ts -> src/diffusion/plan/compile.ts"
 			],
-			"reason": "the core knot shrinks from 172 to 131 files: alias.ts left it through components/alias_wiring.ts, the only new names are modules split off its members"
+			"reason": "the core knot grows from 131 to 135 files by the four modules of WC-2026-12-30 (links reach any project): security/link_search.ts and security/writer_chain_scope.ts are called by section/read.ts and count.ts and need request_config/filters.ts and caller_chain.ts, which reach the knot; relations/picked_link_targets.ts and relations/server_shown_child.ts are split off its members"
 		},
 		{
 			"members": [
@@ -368,12 +372,13 @@
 	],
 	"summary": {
 		"components": 4,
-		"members": 138,
+		"members": 142,
 		"lazy_edges": 200
 	},
 	"raises": [
 		"(freeze: 4 knots, 393 lazy edges) Phase-B freeze 2026-12-20 (CODE_QUALITY_PLAN Q3.2): reasons written per knot",
 		"new knot at src/ai/agent/anthropic_provider.ts (295 files): Q3.7 (1b4ab722ec) and Q3.8 (f21f2f97f5) split dd_core_api.ts and postgres.ts into modules that keep their predecessors' place in the core knot: moved code, no new cycle",
-		"new knot at src/core/api/handlers/activity_log.ts (131 files): the core knot shrinks from 172 to 131 files: alias.ts left it through components/alias_wiring.ts, the only new names are modules split off its members"
+		"new knot at src/core/api/handlers/activity_log.ts (131 files): the core knot shrinks from 172 to 131 files: alias.ts left it through components/alias_wiring.ts, the only new names are modules split off its members",
+		"new knot at src/core/api/handlers/activity_log.ts (135 files): the core knot grows from 131 to 135 files by the four modules of WC-2026-12-30 (links reach any project): security/link_search.ts and security/writer_chain_scope.ts are called by section/read.ts and count.ts and need request_config/filters.ts and caller_chain.ts, which reach the knot; relations/picked_link_targets.ts and relations/server_shown_child.ts are split off its members"
 	]
 }

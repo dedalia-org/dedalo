@@ -43,6 +43,7 @@ import {
 	locatorAddressKey,
 	locatorSchema,
 	noLongerLinked,
+	READ_TIME_LOCATOR_KEYS,
 } from '../concepts/locator.ts';
 import { canonicalizeStoredSectionId } from '../concepts/section_id.ts';
 import {
@@ -60,6 +61,7 @@ import { resolveDataTipo } from '../ontology/alias.ts';
 import { getNode } from '../ontology/resolver.ts';
 import { parentChainsOf } from '../resolve/dd_info.ts';
 import { refuseAddedRelationLocator } from '../security/added_relation_locators.ts';
+import { recordAllowList } from '../security/filter_records.ts';
 import { type Principal, resolvePrincipal } from '../security/permissions.ts';
 import type { RecordGrant } from '../security/write_door.ts';
 import {
@@ -1187,6 +1189,7 @@ export type RelationInsertRefusalCode =
 	| 'off_target'
 	| 'project_not_member'
 	| 'preset_not_owner'
+	| 'record_not_listed'
 	| 'frame_on_other_model'
 	| 'term_not_selectable'
 	| 'selection_limit';
@@ -1380,12 +1383,12 @@ export async function validateRelationInserts(
 
 /**
  * Client UI state that rides a locator payload but is NOT part of the locator:
- * `paginated_key` (the row's page index — PHP unset it) and `close_modal` (the
+ * the read's own stamps (READ_TIME_LOCATOR_KEYS) and `close_modal` (the
  * list link button's "keep the picker open" flag, render_list_section.js). PHP
  * rebuilt a `locator` object on save, dropping both; the TS door copies the
  * payload, so each must be named here or it is stored on every relation.
  */
-const CLIENT_ONLY_LOCATOR_KEYS = ['paginated_key', 'close_modal'] as const;
+const CLIENT_ONLY_LOCATOR_KEYS = [...READ_TIME_LOCATOR_KEYS, 'close_modal'] as const;
 
 /** Remove every CLIENT_ONLY_LOCATOR_KEYS key from `value`, in place. */
 function stripClientOnlyLocatorKeys(value: Record<string, unknown>): void {
@@ -1698,6 +1701,59 @@ function linkScalar(raw: unknown): string {
 	return isAbsent(raw) ? '' : String(raw);
 }
 
+/** Gates 2b + 2c (the added-relation-locators rule), then 2d (the actor's record list): the first refusal. */
+async function refuseNetNewLocator(
+	value: Record<string, unknown>,
+	context: RelationInsertContext,
+	actor: Principal | undefined,
+): Promise<{ code: RelationInsertRefusalCode; reason: string } | null> {
+	const addedRefusal = await refuseAddedRelationLocator(value, {
+		componentTipo: context.componentTipo,
+		hostSectionTipo: context.hostSectionTipo,
+		model: context.model,
+		actor,
+		attributedUserId: context.attributedUserId,
+	});
+	return addedRefusal ?? refuseListWithheldPick(value, actor);
+}
+
+/**
+ * Gate 2d — THE ACTOR'S RECORD LIST (dd478), the WRITE TWIN of what the pickers
+ * offer (owner ruling 2026-12-30, WC-2026-12-30-link-targets-not-project-scoped).
+ *
+ * A user may link a record OUTSIDE their projects: the search that offered it is
+ * not project-scoped, and neither is this door. The one record rule a pick meets
+ * is the actor's own dd478 list — a record it withholds is never shown, searched
+ * or picked, for a global admin too — so a NET-NEW locator naming one is refused
+ * (`record_not_listed`).
+ *
+ * NO EXISTENCE ORACLE: the verdict reads the list alone (is this id one of the
+ * ids the list names for the section?), never the target table, so an id that
+ * addresses nothing is refused exactly like a real withheld record.
+ *
+ * NOT refused: a stored locator (gate 0 returned before this one — a save never
+ * removes a link the actor merely cannot see), a locator into a section the list
+ * does not name, and anything a user WITHOUT a list links — a locator to a
+ * record that does not exist yet stays allowed (an import writes its rows in
+ * file order). The actor is the principal the door judges every gate with (the
+ * threaded one, else the request's); a write with no principal at all — an
+ * engine door — is nobody's pick and meets no list.
+ */
+async function refuseListWithheldPick(
+	value: Record<string, unknown>,
+	actor: Principal | undefined,
+): Promise<{ code: RelationInsertRefusalCode; reason: string } | null> {
+	if (actor === undefined) return null;
+	const list = await recordAllowList(actor);
+	if (list.unrestricted) return null;
+	if (list.admits(String(value.section_tipo), Number(value.section_id))) return null;
+	// Names only the address the actor itself sent — nothing is disclosed.
+	return {
+		code: 'record_not_listed',
+		reason: `${String(value.section_tipo)}/${String(value.section_id)} is outside the actor's record list (dd478)`,
+	};
+}
+
 /**
  * THE CONSTRAINT GATES (picker plan §2.1-§2.3 + D2 gate 2b) — run on the NORMALIZED
  * locator, AFTER the dedup, so a duplicate is dropped exactly as it always was
@@ -1776,14 +1832,9 @@ async function refuseByPickerConstraint(
 	// and 2c. PRESET OWNER (RCX-120, E3): THE ADDED-RELATION-LOCATORS RULE,
 	// stated once for every door that adds relation locators
 	// (security/added_relation_locators.ts). Gate 0 above already returned for a
-	// re-persist, so this locator IS net-new.
-	const addedRefusal = await refuseAddedRelationLocator(value, {
-		componentTipo: context.componentTipo,
-		hostSectionTipo: context.hostSectionTipo,
-		model: context.model,
-		actor,
-		attributedUserId: context.attributedUserId,
-	});
+	// re-persist, so this locator IS net-new. Then 2d. THE ACTOR'S RECORD LIST
+	// (dd478) — refuseListWithheldPick.
+	const addedRefusal = await refuseNetNewLocator(value, context, actor);
 	if (addedRefusal !== null) return addedRefusal;
 
 	// 3. SELECTABILITY — the term's own answer, re-asked because a rendered
@@ -2345,7 +2396,7 @@ function unlinkProperties(raw: unknown, locator: Record<string, unknown>): strin
  * The stored-link test of one unlink. PHP locator::compare_locators semantics:
  * property present on exactly one side → not equal; absent on both → skip;
  * section_id loose, every other property strict (stored tag_id '7' vs sent 7 does
- * NOT match); paginated_key always excluded (accidental saved-paginated_key guard).
+ * NOT match); READ_TIME_LOCATOR_KEYS always excluded: the client echoes them, storage never holds them.
  *
  * With no list the compare is over the UNION of both key sets, so two links with a
  * different number of keys are never equal: asked first, a posted locator of any
@@ -2356,12 +2407,15 @@ function unlinkMatcher(
 	properties: readonly string[],
 ): (link: unknown) => boolean {
 	const width = (link: object) =>
-		Object.keys(link).length - (Object.hasOwn(link, 'paginated_key') ? 1 : 0);
+		Object.keys(link).length -
+		READ_TIME_LOCATOR_KEYS.filter((key) => Object.hasOwn(link, key)).length;
 	const compareWidth = width(compare);
 	return (link) => {
 		if (!isObjectLike(link)) return false;
 		if (properties.length === 0 && width(link) !== compareWidth) return false;
-		return compareLocators(link as Locator, compare as Locator, properties, ['paginated_key']);
+		return compareLocators(link as Locator, compare as Locator, properties, [
+			...READ_TIME_LOCATOR_KEYS,
+		]);
 	};
 }
 

@@ -269,6 +269,115 @@ describe(`PORTAL TARGET ACCESS`, function () {
 		});
 	});
 
+	// THE ROW MARKER (owner ruling 2026-12-30,
+	// WC-2026-12-30-link-targets-not-project-scoped): a portal shows every row it
+	// links, whatever project the record is in; the server marks the rows THIS
+	// user may not open with `target_openable: false` on the row's own locator
+	// (target_open.js). The section is readable here (permissions 2): only the
+	// marker hides the opener. The row keeps its id and its drag handle; a row
+	// with no marker (one just picked, not read back yet) keeps its pencil.
+	describe(`row marker: target_openable:false hides the opener, the row stays`, function () {
+		const UNOPENABLE = { section_tipo: READABLE, section_id: '7', target_openable: false };
+		const OPENABLE = { section_tipo: READABLE, section_id: '8' };
+		const original_open = window.open;
+		let opened;
+		beforeEach(() => {
+			opened = [];
+			window.open = (url) => {
+				const win = { closed: false, resizeTo() {}, focus() {} };
+				opened.push({ url, win });
+				return win;
+			};
+		});
+		afterEach(() => {
+			window.open = original_open;
+		});
+
+		it(`line view: no pencil on the marked row, a pencil on the unmarked one`, () => {
+			const self = stub_portal('line');
+			const marked = view_line_edit_portal.render_column_id({
+				caller: self,
+				section_id: '7',
+				section_tipo: READABLE,
+				locator: UNOPENABLE,
+			});
+			const plain = view_line_edit_portal.render_column_id({
+				caller: self,
+				section_id: '8',
+				section_tipo: READABLE,
+				locator: OPENABLE,
+			});
+			assert.isNull(marked.querySelector('button.button_edit'), 'marked row: no pencil');
+			assert.isNull(marked.querySelector('.target_existence'), 'it is not an existence row');
+			assert.isNotNull(plain.querySelector('button.button_edit'), 'unmarked row: pencil');
+		});
+
+		it(`default view: no open button on the marked row; its id stays`, () => {
+			const self = stub_portal('default');
+			self.show_interface = { show_section_id: true };
+			const marked = render_column_id({
+				caller: self,
+				section_id: '7',
+				section_tipo: READABLE,
+				locator: UNOPENABLE,
+				drag: false,
+			});
+			const plain = render_column_id({
+				caller: self,
+				section_id: '8',
+				section_tipo: READABLE,
+				locator: OPENABLE,
+				drag: false,
+			});
+			assert.isNull(marked.querySelector('button.button_edit'), 'marked row: no open button');
+			assert.equal(marked.querySelector('.section_id')?.textContent, '7', 'the id stays visible');
+			assert.isNull(marked.querySelector('.target_existence'), 'it is not an existence row');
+			assert.isNotNull(plain.querySelector('button.button_edit'), 'unmarked row: open button');
+		});
+
+		it(`the marker of the served entries decides when the view has no locator`, () => {
+			const self = stub_portal('default');
+			self.data = { entries: [UNOPENABLE, OPENABLE] };
+			const marked = render_column_id({
+				caller: self,
+				section_id: '7',
+				section_tipo: READABLE,
+				drag: false,
+			});
+			assert.isNull(marked.querySelector('button.button_edit'), 'no locator: the entry decides');
+		});
+
+		it(`a row marked after it was drawn: its context menu no longer opens the record`, () => {
+			const self = stub_portal('default');
+			self.data = { entries: [OPENABLE] };
+			const fragment = render_column_id({
+				caller: self,
+				section_id: '8',
+				section_tipo: READABLE,
+				locator: OPENABLE,
+				drag: false,
+			});
+			const button = fragment.querySelector('button.button_edit');
+			assert.isNotNull(button, 'drawn with a pencil');
+			// the next read marks the row (the instance's entries are replaced)
+			self.data = { entries: [{ ...OPENABLE, target_openable: false }] };
+			button.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+			assert.equal(opened.length, 0, 'nothing opened');
+		});
+
+		it(`edit_record_handler refuses the marked record and opens the unmarked one`, async () => {
+			const self = stub_portal('line');
+			self.data = { entries: [UNOPENABLE, OPENABLE] };
+			const handler = component_portal.prototype.edit_record_handler;
+			const refused = await handler.call(self, { section_tipo: READABLE, section_id: '7' });
+			assert.isUndefined(refused, 'nothing opened for the marked record');
+			assert.equal(opened.length, 0, 'window.open never called');
+			const allowed = await handler.call(self, { section_tipo: READABLE, section_id: '8' });
+			assert.isOk(allowed, 'the unmarked record opens');
+			assert.equal(opened.length, 1);
+		});
+	});
+
 	// The EXISTENCE cell (owner rule 2026-11-11, component_relation_index) is
 	// keyed on the server's explicit `existence_only: true` marker — NEVER on the
 	// grant: an ordinary portal whose target the user holds 0 on (the stub's

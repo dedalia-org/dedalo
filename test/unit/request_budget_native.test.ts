@@ -539,6 +539,10 @@ describe('request weight budget — E2', () => {
 				'relations.target_sections: a component’s configured targets at one source section (RCZ-091, RDA-1786), ontology-derived (no record write changes them); key = component + source section, principal-independent (each target’s grant is judged after the memo is read)',
 			'src/core/search/component_key.ts memoizedForOwner search.hop_floor':
 				'search.hop_floor: the pairs a hop’s subdatum floor admits (RDA-034; ontology + profile derived, no record write changes them); owner = the search scope (one principal, one search), key = the whole hop chain and each hop’s sources',
+			'src/core/search/component_key.ts memoizedForOwner search.hop_raising':
+				'search.hop_raising: the source sections where the caller reads a hop component on a basis that raises its children (grant + profile derived, no record write changes them); owner = the search scope (one principal, one search), key = the whole hop chain and each hop’s sources',
+			'src/core/search/component_key.ts memoizedForOwner search.hop_shown':
+				'search.hop_shown: the pairs of the show slot of a hop component’s config (WC-2026-12-30-link-targets-not-project-scoped; ontology + profile derived, no record write changes them); owner = the search scope (one principal, one search), key = the whole hop chain and each hop’s sources',
 			'src/core/relations/datalist.ts memoizedForOwner datalist.listing':
 				'datalist.listing: what names one option list per READ EMISSION (RDA-229): its request_config sources and its search statement, ontology + profile derived; owner = the emission (one read, one principal), key = component + owner section + lang, plus the owning record when a component_data filter reads it (that record is loaded once per read, so its value does not move inside one emission); the list itself keeps its own generations, captured with it',
 			'src/core/relations/datalist.ts memoizedForOwner datalist.build':

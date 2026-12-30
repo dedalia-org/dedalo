@@ -21,9 +21,10 @@
  *   reserved    outputs whose ids are `parents` / `references` are info
  *               columns, not the WC-049 parents mirror nor the D4 references
  *               column (their values stay in the value cell);
- *   D4 safety   a displayed record read for its component_info the read does
- *               NOT show must not count as "holds no data" (its misc slot is
- *               empty by construction) → the export refuses by the column;
+ *   link reach  a record outside the caller's projects is exported for the
+ *               component_info its link's own config names (owner ruling
+ *               2026-12-30; before it the column refused, D4) — and the
+ *               caller's dd478 list still withholds it (the opaque marker);
  *   parsed      the export ships the widget's get_data_parsed face (sum_dates:
  *               humanized text, never the raw DateInterval objects);
  *               widgetComputeDataParsed falls back to computeData.
@@ -74,8 +75,12 @@ import {
 } from '../../src/core/components/component_info/widgets/registry.ts';
 import { encodeForJsonb } from '../../src/core/db/json_codec.ts';
 import { sql } from '../../src/core/db/postgres.ts';
+import { getLabels } from '../../src/core/labels/catalog.ts';
 import { resolveCellItems } from '../../src/core/resolve/relation_list.ts';
-import { runWithRequestLangs } from '../../src/core/resolve/request_lang.ts';
+import {
+	currentApplicationLang,
+	runWithRequestLangs,
+} from '../../src/core/resolve/request_lang.ts';
 import type { Principal } from '../../src/core/security/permissions.ts';
 import { runWithRequestContext } from '../../src/core/security/request_context.ts';
 import {
@@ -495,6 +500,29 @@ function exportOptions(
 	};
 }
 
+/** Run `fn` while `principal` carries a dd478 record list, then take it away again. */
+async function withRecordList(
+	principal: Principal,
+	entries: { id: number; tipo: string; value: number[] }[],
+	fn: () => Promise<void>,
+): Promise<void> {
+	const write = async (list: unknown): Promise<void> => {
+		const updated = (await sql.unsafe(
+			`UPDATE matrix_users SET misc = $1::text::jsonb
+			 WHERE section_tipo = 'dd128' AND section_id = $2 RETURNING section_id`,
+			[encodeForJsonb(list), principal.userId],
+		)) as unknown[];
+		if (updated.length !== 1) throw new Error('withRecordList: the user row is missing');
+		clearFrontierIdentityCaches();
+	};
+	await write({ dd478: entries });
+	try {
+		await fn();
+	} finally {
+		await write(null);
+	}
+}
+
 async function answerOf(principal: Principal, options: Record<string, unknown>): Promise<string> {
 	clearFrontierIdentityCaches();
 	try {
@@ -622,14 +650,32 @@ describe.if(DB_READY)('tool_export exports component_info (live widget outputs)'
 		expect(unresolved).toEqual([]);
 	});
 
-	test('D4: a displayed record read for its component_info the read does NOT show → THROWS', async () => {
+	// Owner ruling 2026-12-30 (WC-2026-12-30-link-targets-not-project-scoped):
+	// REL_J's OWN config names INFO, so the link shows it and the out-of-project
+	// W#5 is exported for it — though J's section map narrows the cell on screen.
+	// Before the ruling this crossing threw by the column (D4).
+	test('a link whose own config names the component_info exports it at a record outside my projects; dd478 gives the marker', async () => {
 		const items = await hostSectionReadItems(identity.scoped, J, 1, LANG, 'zzxw-d4');
 		expect(hostColumnDisplayedValues(items, REL_J, J, 1)).toEqual(['zz xw five']);
 		const path = [{ section_tipo: J, component_tipo: REL_J }];
 		for (const format of ['value', 'grid_value'] as const) {
-			expect(await answerOf(identity.scoped, exportOptions(format, [1], path, J))).toBe(
-				`REFUSED:${REFUSAL}:${JSON.stringify({ column: TERM.REL_J })}`,
-			);
+			const options = exportOptions(format, [1], path, J);
+			const admin = await answerOf(identity.admin, options);
+			expect(admin.startsWith('OK:'), admin).toBe(true);
+			expect(await answerOf(identity.scoped, options)).toBe(admin);
+			// the hard limit: the caller's own record list leaves W#5 out — the
+			// opaque `restricted` marker stands in its place, no widget output leaves
+			await withRecordList(identity.scoped, [{ id: 1, tipo: W, value: [1] }], async () => {
+				const withheld = await answerOf(identity.scoped, options);
+				expect(withheld.startsWith('OK:'), withheld).toBe(true);
+				expect(withheld).not.toContain('zz xw five');
+				const marker = (await getLabels(currentApplicationLang())).restricted ?? '';
+				expect(marker).not.toBe('');
+				const cells = Object.values(cellsByKey(JSON.parse(withheld.slice(3)) as Grid)).flatMap(
+					(row) => Object.values(row),
+				);
+				expect(cells).toEqual([marker]);
+			});
 		}
 		// non-vacuity: the column's own config DOES reach W#5's info value —
 		// pinned BY ITS OUTPUTS, never by the bare string (W_LABEL, an item of

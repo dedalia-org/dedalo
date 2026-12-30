@@ -290,3 +290,7 @@ the OPEN section-level question above.
   `test/unit/tree_search_term_read_path_native.test.ts` (term HIT != MISS on a
   section grant — red before; notes HIT == MISS without their grant — red under
   the all-elements mutation). The general section search (Case 4) is unchanged.
+
+## Addendum 2026-12-30 — link targets are not limited by projects
+
+The projects predicate of a hop does not bind a field the hop's component shows. See `WC-2026-12-30-link-targets-not-project-scoped`.

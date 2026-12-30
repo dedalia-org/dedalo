@@ -74,6 +74,7 @@
 		get_buttons,
 		can_open_target
 	} from './render_edit_component_portal.js'
+	import {target_row_openable} from './target_open.js'
 
 
 
@@ -445,6 +446,7 @@ const rebuild_columns_map = async function(self) {
 * @param {Object} options.caller       - The `component_portal` instance.
 * @param {string} options.section_id   - The section_id of the target record for this row.
 * @param {string} options.section_tipo - The section_tipo of the target record for this row.
+* @param {Object} [options.locator]    - The row locator (`existence_only` / `target_openable:false`: no opener).
 * @returns {DocumentFragment} Fragment containing the open-record button and its icon.
 */
 const render_column_id = function(options) {
@@ -459,7 +461,9 @@ const render_column_id = function(options) {
 	// target readable (can_open_target). The rows here are records of ANY
 	// indexing section, rarely listed in this portal's sqo: an unknown section
 	// stays openable (unknown:true); only a STATED grant below read hides it.
-		if (!can_open_target(self, section_tipo, {unknown: true})) {
+	// Nor a button for a row the server marked not openable (target_open.js).
+		if (!can_open_target(self, section_tipo, {unknown: true})
+			|| !target_row_openable(self, section_tipo, section_id, options.locator)) {
 			return fragment
 		}
 

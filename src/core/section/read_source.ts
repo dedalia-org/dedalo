@@ -91,7 +91,7 @@ export interface EmitRowContext {
 export interface SectionReadSource {
 	/**
 	 * `readFloor` — the subdatum read floor of a component-sourced search
-	 * (security/read_floor.ts subdatumReadFloor, computed by the caller from the
+	 * (security/link_search.ts linkSearchReadFloor, computed by the caller from the
 	 * VERIFIED rqo.source): the (section, component) pairs the search may filter
 	 * and sort on although the profile holds 0 on them (closure Step 3, SEC-1).
 	 * `statement` — INTERNAL, never from the wire: the referenced_by search

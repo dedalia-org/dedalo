@@ -76,7 +76,7 @@ import { hydrateRecords } from '../section/record_hydration.ts';
 import { cleanRelatedColumnTipos, sectionRelationListTipos } from '../section/related_list.ts';
 import type { Principal } from '../security/permissions.ts';
 import { getSectionPermissions, isFrameWithheld } from '../security/permissions.ts';
-import { storedTargetInScope } from '../security/record_scope.ts';
+import { linkTargetVisible } from '../security/record_scope.ts';
 import { currentPrincipal } from '../security/request_context.ts';
 import {
 	type EmissionContext,
@@ -594,16 +594,18 @@ export async function resolveRelationTargetValues(
 }
 
 /**
- * THE INTERACTIVE CROSSING (SEC7-089; RDA-134, WC-2026-12-23-relation-cell-targets):
- * may the ALS principal's cell read this stored target? Asked by every crossing of
- * this module when no frontier is armed — a relation's targets, a frame's, an iri
- * label frame's. Two keys:
+ * THE INTERACTIVE CROSSING (SEC7-089; RDA-134, WC-2026-12-23-relation-cell-targets as
+ * WC-2026-12-30-link-targets-not-project-scoped leaves it): may the ALS principal's
+ * cell read this stored target? Asked by every FORWARD crossing of this module when
+ * no frontier is armed — a relation's targets, a frame's, an iri label frame's. Two
+ * keys:
  *  - the SECTION: the children of an explicit (curator-configured) map are served at
  *    the subdatum floor, as the edit form serves them (owner decision D3), so they
  *    ask no grant on the target section; implicit children need one;
- *  - the RECORD: the reader's projects and record list, whatever the map
- *    (record_scope.ts storedTargetInScope — a remote record of an external service
- *    and the root user are not records the scope can judge).
+ *  - the RECORD: the reader's own dd478 record list, whatever the map
+ *    (record_scope.ts linkTargetVisible). The reader's PROJECTS do not withhold a
+ *    target: a link they may read shows what it holds (owner ruling 2026-12-30).
+ *    A remote record of an external service is not a record the list can judge.
  * No principal = an internal resolution = no question.
  */
 async function canCrossInteractiveTarget(
@@ -615,7 +617,7 @@ async function canCrossInteractiveTarget(
 	if (principal === undefined) return true;
 	const servedAtFloor = children.some((child) => !child.implicit);
 	if (!servedAtFloor && (await getSectionPermissions(principal, targetSection)) < 1) return false;
-	return storedTargetInScope(principal, targetSection, targetId);
+	return linkTargetVisible(principal, targetSection, targetId);
 }
 
 /** Per-target media capture sink forwarding to the caller's own `onMediaRead`. */
@@ -701,7 +703,8 @@ async function canCrossRelationTarget(
 /**
  * The entry of a target canCrossRelationTarget refused, or null for none. An
  * INTERACTIVE reader sees the `restricted` marker of the edit form and of every
- * list label (C6, RDA-303) — without the target's address; a section they hold
+ * list label (C6, RDA-303) — without the target's address — for a target their
+ * dd478 list withholds; a section they hold
  * no grant on (implicit children) stays silent, as resolveLocatorLabels answers.
  * An export drops the target: its frontier already accounts for what it withheld.
  */

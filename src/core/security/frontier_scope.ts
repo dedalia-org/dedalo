@@ -63,6 +63,26 @@
  *                 EXPLICIT (curator-configured) map is read at the subdatum
  *                 floor and asks no component key (owner decision D3) — the
  *                 edit form shows it to anyone who may read the relation.
+ *                 THE LINK (owner ruling 2026-12-30,
+ *                 WC-2026-12-30-link-targets-not-project-scoped;
+ *                 diffusion/export/link_reach.ts), asked after the record key
+ *                 refused and BEFORE the display: a record reached through a
+ *                 link the caller holds — a declared path hop, a relation
+ *                 leaf, a fan-out level — is exported whatever PROJECT it is
+ *                 in, for the fields that link shows (the `show` slot of its
+ *                 own config, never hide/search/filter paths). What a link
+ *                 never lifts: the caller's own dd478 record list, the Users
+ *                 section, the owner-bound presets, the Time Machine notes, an
+ *                 inverse relation (as the link or as the field read), the
+ *                 parents chain, the calculated `#references`, a nested cell
+ *                 read, the media walk, dedalo_raw — and a field the link does
+ *                 not show keeps the full law, THROW. A target that ONLY the
+ *                 dd478 list keeps back (the link shows everything read there)
+ *                 is neither crossed nor refused: nothing is read and ONE
+ *                 opaque `restricted` marker is exported in its place, as the
+ *                 list cell draws it — no id, section, field, frame or media
+ *                 address, no grant recorded; the refusal is still noted (the
+ *                 export is flagged narrowed).
  *                 AND THE DISPLAY CARVE-OUT (owner decision D4, 2026-11-09,
  *                 WC-2026-11-09-export-relation-display): a PLAIN relation
  *                 column (one-step declared path) exports EXACTLY what the host
@@ -74,10 +94,11 @@
  *                 display is the read's own answer
  *                 (security/host_component_read.ts hostColumnDisplay — never
  *                 a second notion of it), asked only after the record key
- *                 refused. Beyond it the full law stands, THROW: a declared path
- *                 into the target, a record the read does not expand, a
- *                 component it does not show, the parents chain, the media walk,
- *                 dedalo_raw. A media-capturing run keeps the carve-out: the
+ *                 refused and the link did not admit it. Beyond both the full
+ *                 law stands, THROW: a record the read does not expand, a
+ *                 component neither shows, the parents chain, the media walk,
+ *                 dedalo_raw (a declared path into the target is beyond the
+ *                 display: only the link rule can cross it). A media-capturing run keeps the carve-out: the
  *                 media ZIP re-authorizes every file per record (media_zip.ts).
  *                 SEARCH and DIFFUSION are untouched.
  *       DIFFUSION DROPS the row and leaves a ledger line. The published target
@@ -236,7 +257,14 @@ export interface SqlFrontierScope extends FrontierScope {
 		alias: string;
 		/** The component read through a hop; absent = no single field (an aggregate). */
 		component?: string | undefined;
+		/** The hop is a link that SHOWS `component` ({@link LinkReadFloor}'s law, per hop). */
+		linkShown?: boolean;
 	}): Promise<string>;
+	/**
+	 * Does the caller's PROJECTS rule bind a hop into this section? Asked before
+	 * working out whether the link shows the component, which costs a config build.
+	 */
+	projectsBind?(step: { sectionTipo: string; table: string }): Promise<boolean>;
 	/**
 	 * THE ROOT STEP'S SECTIONS (closure Step 3, SEC-1): the sections a MAIN row
 	 * may land in — the SQO's `section_tipo` list, which the main WHERE binds
@@ -392,6 +420,36 @@ export function exclusiveFloorVerdict(
 	if (exclusive === null || !exclusive.has(sectionTipo)) return null;
 	if (readsNoComponentData(componentTipo)) return true;
 	return (floor as ReadonlySet<string>).has(`${sectionTipo}_${componentTipo}`);
+}
+
+/**
+ * A LINK FLOOR (owner ruling 2026-12-30, WC-2026-12-30-link-targets-not-project-scoped):
+ * the floor of a search made THROUGH a link the caller holds, for exactly what that link
+ * shows — a portal's autocomplete, an option list. Its rows and its hops are not limited
+ * by the caller's PROJECTS: whoever reaches the link sees and picks any target. What
+ * still binds: the caller's own dd478 record list, the Users section's rule and the
+ * owner of a private preset (search/sql_assembler.ts linkSearchGates).
+ *
+ * It rides the `readFloor` member every search door already threads, like
+ * {@link ScopedReadFloor}: never a second channel a door could forget. Minted on the
+ * server only ({@link asLinkFloor}); no client value reaches it.
+ */
+export interface LinkReadFloor extends ReadonlySet<string> {
+	readonly linkTargets: true;
+}
+
+/** `floor` as a LINK floor; a scoped floor keeps the sections it owns. */
+export function asLinkFloor(floor: ReadonlySet<string> | undefined): LinkReadFloor {
+	const owned = exclusiveSectionsOf(floor);
+	return Object.assign(new Set(floor ?? []), {
+		linkTargets: true as const,
+		...(owned === null ? {} : { exclusiveSections: owned }),
+	});
+}
+
+/** Whether a search runs through a link ({@link LinkReadFloor}). */
+export function isLinkFloor(floor: unknown): boolean {
+	return floor instanceof Set && (floor as Partial<LinkReadFloor>).linkTargets === true;
 }
 
 /** The sections a SCOPED floor owns, or null for an ordinary floor (or none). */

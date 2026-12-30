@@ -108,6 +108,20 @@ export const DEFAULT_LOCATOR_KEY_PROPERTIES: readonly string[] = [
 export const LOCATOR_KEY_DELIMITER = '_';
 
 /**
+ * What a READ stamps on a served locator and the client sends back with it. Never
+ * part of the link: every write door drops them, and a compare ignores them.
+ *  - `paginated_key`: the row's page index;
+ *  - `existence_only` / `target_openable`: what ONE reader may see or open today
+ *    (relation_core.ts, WC-2026-12-30-link-targets-not-project-scoped). Stored, they
+ *    would be read back as every user's.
+ */
+export const READ_TIME_LOCATOR_KEYS = [
+	'paginated_key',
+	'existence_only',
+	'target_openable',
+] as const;
+
+/**
  * section_id loose equality (PHP `!=`, class.locator.php:999-1002): the id may
  * be stored as int in one locator and numeric string in another depending on
  * the hydration path. PHP 8 loose comparison compares two numeric strings

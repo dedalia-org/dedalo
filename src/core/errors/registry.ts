@@ -4018,7 +4018,7 @@ export const ERROR_REGISTRY = {
 		// A NET-NEW relation locator refused by the insert chokepoint's
 		// constraint gates (relations/save.ts refuseByPickerConstraint):
 		// `constraint` names which — off_target / project_not_member /
-		// preset_not_owner / term_not_selectable / selection_limit / frame_on_other_model — and `section_tipo` the linked
+		// preset_not_owner / record_not_listed / term_not_selectable / selection_limit / frame_on_other_model — and `section_tipo` the linked
 		// section the actor itself named in the payload. The read-grant refusal
 		// is NOT this code: it is the generic perm.denied, so a refusal never
 		// describes what the actor may not reach.

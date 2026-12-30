@@ -1715,8 +1715,8 @@ async function openExportGridInScope(
 			return await buildEntriesOf(record, async (field) => {
 				walking = field;
 				// THE DISPLAY CARVE-OUT (owner decision D4): a plain relation column
-				// exports what this record's section read shows for it; every other
-				// column (and a file-carrying export) walks under the full law.
+				// exports what its section read shows, asked AFTER the link rule
+				// (link_reach.ts); beyond both, and for dedalo_raw, the full law.
 				run.atoms.displayColumn = await displayColumnOf(field, record, {
 					dataFormat,
 					lang,
@@ -2379,7 +2379,9 @@ function chargedRawCell(run: ExportRun, cell: { dedalo_data: unknown }): string 
  *     all; a dd478-restricted admin's carries a record-only one — RCY-163);
  *   - only a ONE-STEP declared path on this record's own section whose
  *     component stores relations — a path INTO the target (a picked target
- *     field, any declared hop) is beyond the display;
+ *     field, any declared hop) is beyond the display: it crosses by the link
+ *     rule alone (WC-2026-12-30-link-targets-not-project-scoped — a field the
+ *     hop component shows), never by this carve-out;
  *   - never in dedalo_raw (its cell reads no target, and its media walk is
  *     beyond the display).
  * A run that captures media (EVERY tool_export job does) keeps the carve-out:

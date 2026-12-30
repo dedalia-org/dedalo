@@ -247,6 +247,15 @@ clause (empty result — fail closed). Project ids ride as bound params.
     user-scoped results** — omitting it is not a shortcut, it is a full-visibility
     search.
 
+!!! note "Searches made through a link"
+    A user who can use a link (a portal, a drop-down) may find and set any record of its
+    target sections, whatever project it is in. `linkSearchReadFloor()`
+    (`src/core/security/link_search.ts`) decides it on the server, for the rows and for the
+    count: the link must be one the user holds, and the request must ask only for fields the
+    link's configuration names. Any other request keeps the projects filter. The record list
+    of `component_filter_records`, the Users rule and the owner of a private preset always
+    apply. No client parameter turns the filter off.
+
 !!! note "Exempt tables"
     Sections living in the shared vocabulary/infrastructure tables —
     `matrix_hierarchy`, `matrix_hierarchy_main`, `matrix_list`, `matrix_dd`,

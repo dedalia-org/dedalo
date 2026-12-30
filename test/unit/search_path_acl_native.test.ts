@@ -105,6 +105,15 @@ const HOP_COMPONENT = 'test54';
 const USERS_HOP = 'dd200';
 /** component_input_text — the LEAF whose value the oracle used to extract. */
 const LEAF_COMPONENT = 'test52';
+/**
+ * component_input_text she is GRANTED on test3 and the hop component does NOT
+ * show (test54's request_config names test52 only). Since the owner ruling of
+ * 2026-12-30 (WC-2026-12-30-link-targets-not-project-scoped) a hop through a
+ * link is free of the projects rule for the fields the link SHOWS; a field the
+ * caller reads only by her own grant keeps it, so THIS is the leaf the SEC-02
+ * oracle is still closed on. Stored under lg-nolan (not translatable).
+ */
+const UNSHOWN_LEAF = 'test166';
 /** A component of the same section the profile grants NOTHING on. */
 const DENIED_LEAF_COMPONENT = 'test91';
 /** test91 is a component_select: its q is a LOCATOR (a text q is refused,
@@ -341,6 +350,8 @@ async function install(): Promise<void> {
 				grant(202, VIRTUAL_MAIN, FILTER_COMPONENT, 1),
 				// The select_lang column (its engine-minted sort crosses into lg1).
 				grant(300, SECTION, SELECT_LANG_COMPONENT, 1),
+				// A leaf she reads by GRANT that the hop component does not show.
+				grant(301, SECTION, UNSHOWN_LEAF, 1),
 			],
 		},
 	});
@@ -352,6 +363,7 @@ async function install(): Promise<void> {
 				grant(2, SECTION, HOP_COMPONENT, 3),
 				grant(3, SECTION, LEAF_COMPONENT, 3),
 				grant(4, SECTION, FILTER_COMPONENT, 3),
+				grant(5, SECTION, UNSHOWN_LEAF, 3),
 			],
 		},
 	});
@@ -431,7 +443,10 @@ async function install(): Promise<void> {
 	});
 	await insertScratch(SECTION_TABLE, SECTION, HIDDEN_ID, {
 		relation: { [FILTER_COMPONENT]: inProject(OTHER_PROJECT_ID) },
-		string: { [LEAF_COMPONENT]: [{ id: 1, lang: 'lg-eng', value: HIDDEN_VALUE }] },
+		string: {
+			[LEAF_COMPONENT]: [{ id: 1, lang: 'lg-eng', value: HIDDEN_VALUE }],
+			[UNSHOWN_LEAF]: [{ id: 1, lang: 'lg-nolan', value: HIDDEN_VALUE }],
+		},
 	});
 	await insertScratch(SECTION_TABLE, SECTION, MAIN_TO_VISIBLE_ID, {
 		relation: {
@@ -442,7 +457,10 @@ async function install(): Promise<void> {
 	});
 	await insertScratch(SECTION_TABLE, SECTION, VISIBLE_ID, {
 		relation: { [FILTER_COMPONENT]: inProject(MY_PROJECT_ID) },
-		string: { [LEAF_COMPONENT]: [{ id: 1, lang: 'lg-eng', value: VISIBLE_VALUE }] },
+		string: {
+			[LEAF_COMPONENT]: [{ id: 1, lang: 'lg-eng', value: VISIBLE_VALUE }],
+			[UNSHOWN_LEAF]: [{ id: 1, lang: 'lg-nolan', value: VISIBLE_VALUE }],
+		},
 	});
 	// The MULTI-MAIN sibling (test65; its component_filter is test151).
 	await insertScratch(SECTION_TABLE, 'test65', SIBLING_ID, {
@@ -480,7 +498,7 @@ function twoHopSqo(q: string, leafComponent: string = LEAF_COMPONENT) {
 }
 
 /** A three-hop filter over the same relation, twice — two join aliases. */
-function threeHopSqo(q: string) {
+function threeHopSqo(q: string, leafComponent: string = LEAF_COMPONENT) {
 	return sanitizeClientSqo({
 		section_tipo: [SECTION],
 		limit: 50,
@@ -492,7 +510,7 @@ function threeHopSqo(q: string) {
 					path: [
 						{ section_tipo: SECTION, component_tipo: HOP_COMPONENT },
 						{ section_tipo: SECTION, component_tipo: HOP_COMPONENT },
-						{ section_tipo: SECTION, component_tipo: LEAF_COMPONENT },
+						{ section_tipo: SECTION, component_tipo: leafComponent },
 					],
 				},
 			],
@@ -545,8 +563,13 @@ describe.if(DB_READY)('SEC-02 — the ACL holds at EVERY hop of a search path', 
 
 	// --- (a) the structural census -----------------------------------------
 
+	// THE LEAF IS ONE THE HOP COMPONENT DOES NOT SHOW (UNSHOWN_LEAF): she reads it
+	// by her own grant, so the projects rule binds every hop. The leaf the hop
+	// component SHOWS is the ruling's other half, pinned in "THROUGH THE LINK".
 	test('CENSUS: every join alias a two-hop filter emits carries the projects predicate', async () => {
-		const built = await buildSearchSql(twoHopSqo('zzhop02*'), { principal: SCOPED });
+		const built = await buildSearchSql(twoHopSqo('zzhop02*', UNSHOWN_LEAF), {
+			principal: SCOPED,
+		});
 		const aliases = joinAliases(built.sql);
 		// Non-degeneracy: a census over zero aliases proves nothing.
 		expect(aliases.length).toBe(1);
@@ -563,7 +586,9 @@ describe.if(DB_READY)('SEC-02 — the ACL holds at EVERY hop of a search path', 
 	});
 
 	test('CENSUS: a three-hop filter emits TWO aliases and both are covered', async () => {
-		const built = await buildSearchSql(threeHopSqo('zzhop02*'), { principal: SCOPED });
+		const built = await buildSearchSql(threeHopSqo('zzhop02*', UNSHOWN_LEAF), {
+			principal: SCOPED,
+		});
 		const aliases = joinAliases(built.sql);
 		expect(aliases.length).toBe(2);
 		const uncovered = aliases.filter(
@@ -580,9 +605,9 @@ describe.if(DB_READY)('SEC-02 — the ACL holds at EVERY hop of a search path', 
 		// they render as a correlated NOT EXISTS whose hop joins must carry the
 		// same record ACL as a positive leaf — at one hop and at two.
 		for (const [built, hops] of [
-			[await buildSearchSql(twoHopSqo('-zzhop02'), { principal: SCOPED }), 1],
-			[await buildSearchSql(twoHopSqo('!*'), { principal: SCOPED }), 1],
-			[await buildSearchSql(threeHopSqo('-zzhop02'), { principal: SCOPED }), 2],
+			[await buildSearchSql(twoHopSqo('-zzhop02', UNSHOWN_LEAF), { principal: SCOPED }), 1],
+			[await buildSearchSql(twoHopSqo('!*', UNSHOWN_LEAF), { principal: SCOPED }), 1],
+			[await buildSearchSql(threeHopSqo('-zzhop02', UNSHOWN_LEAF), { principal: SCOPED }), 2],
 		] as const) {
 			expect(built.sql).toContain('NOT EXISTS (SELECT 1 FROM');
 			const aliases = joinAliases(built.sql);
@@ -606,7 +631,7 @@ describe.if(DB_READY)('SEC-02 — the ACL holds at EVERY hop of a search path', 
 						direction: 'ASC',
 						path: [
 							{ section_tipo: SECTION, component_tipo: HOP_COMPONENT },
-							{ section_tipo: SECTION, component_tipo: LEAF_COMPONENT },
+							{ section_tipo: SECTION, component_tipo: UNSHOWN_LEAF },
 						],
 					},
 				],
@@ -765,12 +790,13 @@ describe.if(DB_READY)('SEC-02 — the ACL holds at EVERY hop of a search path', 
 	// --- (b) the oracle itself ---------------------------------------------
 
 	test('ORACLE CLOSED: HIT and MISS are the same answer for a value she cannot read', async () => {
-		// The prefix probe an attacker walks character by character.
+		// The prefix probe an attacker walks character by character, on a leaf the
+		// hop component does not show (UNSHOWN_LEAF: hers by grant only).
 		const hit = await idsOf(
-			await buildSearchSql(twoHopSqo('zzhop02 hidden*'), { principal: SCOPED }),
+			await buildSearchSql(twoHopSqo('zzhop02 hidden*', UNSHOWN_LEAF), { principal: SCOPED }),
 		);
 		const miss = await idsOf(
-			await buildSearchSql(twoHopSqo('zzhop02 hiddex*'), { principal: SCOPED }),
+			await buildSearchSql(twoHopSqo('zzhop02 hiddex*', UNSHOWN_LEAF), { principal: SCOPED }),
 		);
 		expect(hit).toEqual(miss);
 		expect(hit).not.toContain(MAIN_TO_HIDDEN_ID);
@@ -778,10 +804,10 @@ describe.if(DB_READY)('SEC-02 — the ACL holds at EVERY hop of a search path', 
 		// NON-DEGENERACY. The value IS there and the query DOES discriminate — an
 		// admin running the same two probes gets different answers.
 		const adminHit = await idsOf(
-			await buildSearchSql(twoHopSqo('zzhop02 hidden*'), { principal: ADMIN }),
+			await buildSearchSql(twoHopSqo('zzhop02 hidden*', UNSHOWN_LEAF), { principal: ADMIN }),
 		);
 		const adminMiss = await idsOf(
-			await buildSearchSql(twoHopSqo('zzhop02 hiddex*'), { principal: ADMIN }),
+			await buildSearchSql(twoHopSqo('zzhop02 hiddex*', UNSHOWN_LEAF), { principal: ADMIN }),
 		);
 		expect(adminHit).toContain(MAIN_TO_HIDDEN_ID);
 		expect(adminMiss).not.toContain(MAIN_TO_HIDDEN_ID);
@@ -792,10 +818,76 @@ describe.if(DB_READY)('SEC-02 — the ACL holds at EVERY hop of a search path', 
 			[`'${HIDDEN_VALUE}'`, `'${HIDDEN_VALUE}x'`],
 			['*hidden heritage*', '*hiddex heritage*'],
 		] as const) {
-			const hit = await idsOf(await buildSearchSql(twoHopSqo(probe), { principal: SCOPED }));
-			const miss = await idsOf(await buildSearchSql(twoHopSqo(control), { principal: SCOPED }));
+			const hit = await idsOf(
+				await buildSearchSql(twoHopSqo(probe, UNSHOWN_LEAF), { principal: SCOPED }),
+			);
+			const miss = await idsOf(
+				await buildSearchSql(twoHopSqo(control, UNSHOWN_LEAF), { principal: SCOPED }),
+			);
 			expect(hit, `probe ${probe}`).toEqual(miss);
 			expect(hit, `probe ${probe}`).not.toContain(MAIN_TO_HIDDEN_ID);
+		}
+	});
+
+	// --- THROUGH THE LINK: the fields the hop component SHOWS -----------------
+	// Owner ruling 2026-12-30 (WC-2026-12-30-link-targets-not-project-scoped),
+	// which reverses this leg of SEC-02: a section search through a link follows
+	// the link's rule for the fields the link shows. test54 shows test52, and she
+	// reads test54 by her profile, so the hop reaches the record of another
+	// project exactly as the cell of test54 shows its test52.
+
+	test('THROUGH THE LINK: a field the hop component SHOWS matches a record of another project', async () => {
+		const hit = await idsOf(
+			await buildSearchSql(twoHopSqo('zzhop02 hidden*'), { principal: SCOPED }),
+		);
+		const miss = await idsOf(
+			await buildSearchSql(twoHopSqo('zzhop02 hiddex*'), { principal: SCOPED }),
+		);
+		expect(hit).toContain(MAIN_TO_HIDDEN_ID);
+		expect(miss).not.toContain(MAIN_TO_HIDDEN_ID);
+		// The hidden record itself is still no row of HER list: only the hop is free.
+		expect(hit).not.toContain(HIDDEN_ID);
+		// CENSUS: the hop alias carries no projects predicate for the shown leaf.
+		const built = await buildSearchSql(twoHopSqo('zzhop02*'), { principal: SCOPED });
+		const aliases = joinAliases(built.sql);
+		expect(aliases.length).toBe(1);
+		for (const alias of aliases) {
+			expect(onClauseOf(built.sql, alias)).not.toContain(`${alias}.relation @> `);
+		}
+	});
+
+	test('THROUGH THE LINK: her dd478 list still removes the record from the hop', async () => {
+		// The list names every record of this file EXCEPT the hidden one: the main
+		// row stays hers, the hop target is gone, for the shown field too.
+		await sql.unsafe(
+			`UPDATE matrix_users SET misc = $1::text::jsonb WHERE section_tipo = $2 AND section_id = $3`,
+			[
+				encodeForJsonb({
+					dd478: [
+						{ id: 1, tipo: SECTION, value: [MAIN_TO_HIDDEN_ID, MAIN_TO_VISIBLE_ID, VISIBLE_ID] },
+					],
+				}),
+				USERS_SECTION,
+				SCOPED_USER_ID,
+			],
+		);
+		clearUserFilterRecordsCache(SCOPED_USER_ID);
+		try {
+			const hit = await idsOf(
+				await buildSearchSql(twoHopSqo('zzhop02 hidden*'), { principal: SCOPED }),
+			);
+			expect(hit).not.toContain(MAIN_TO_HIDDEN_ID);
+			// NOT OVER-EAGER: a listed hop target still matches.
+			const visible = await idsOf(
+				await buildSearchSql(twoHopSqo('zzhop02 visible*'), { principal: SCOPED }),
+			);
+			expect(visible).toContain(MAIN_TO_VISIBLE_ID);
+		} finally {
+			await sql.unsafe(
+				`UPDATE matrix_users SET misc = NULL WHERE section_tipo = $1 AND section_id = $2`,
+				[USERS_SECTION, SCOPED_USER_ID],
+			);
+			clearUserFilterRecordsCache(SCOPED_USER_ID);
 		}
 	});
 
@@ -1704,8 +1796,11 @@ describe.if(DB_READY)('SEC-1 — the ROOT step of a search path is keyed too', (
 	const implicitSource = { ...portalSource, tipo: FLOOR_IMPLICIT_SOURCE };
 	const implicitFloorHas = (principal: Principal): Promise<boolean> =>
 		asRequest(principal, async () => {
-			const { subdatumReadFloor } = await import('../../src/core/security/read_floor.ts');
-			const floor = await subdatumReadFloor(principal, implicitSource);
+			// the floor of a search read, as the rows read and the count compute it
+			const { linkSearchReadFloor } = await import('../../src/core/security/link_search.ts');
+			const searchFloorOf = (principal: Principal, source: object) =>
+				linkSearchReadFloor(principal, { source } as never);
+			const floor = await searchFloorOf(principal, implicitSource);
 			return floor?.has(`${SECTION}_${ROOT_HIDDEN_LEAF}`) === true;
 		});
 	for (const [label, order] of [
@@ -1742,13 +1837,16 @@ describe.if(DB_READY)('SEC-1 — the ROOT step of a search path is keyed too', (
 		// superuser: every ddo); the floor builds for the principal it verified.
 		await clearOntologyDerivedCaches();
 		clearCaches();
-		const { subdatumReadFloor } = await import('../../src/core/security/read_floor.ts');
+		// the floor of a search read, as the rows read and the count compute it
+		const { linkSearchReadFloor } = await import('../../src/core/security/link_search.ts');
+		const searchFloorOf = (principal: Principal, source: object) =>
+			linkSearchReadFloor(principal, { source } as never);
 		const pairsOf = (floor: ReadonlySet<string> | undefined) => [
 			...(floor ?? new Set(['no floor minted'])),
 		];
-		expect(pairsOf(await subdatumReadFloor(FLOOR_USER, implicitSource))).toEqual([]);
+		expect(pairsOf(await searchFloorOf(FLOOR_USER, implicitSource))).toEqual([]);
 		expect(
-			pairsOf(await asRequest(SUPERUSER, () => subdatumReadFloor(FLOOR_USER, implicitSource))),
+			pairsOf(await asRequest(SUPERUSER, () => searchFloorOf(FLOOR_USER, implicitSource))),
 		).toEqual([]);
 		const hitRqo = autocomplete('zzroot alpha*', ROOT_HIDDEN_LEAF, implicitSource);
 		const missRqo = autocomplete('zzroot alphx*', ROOT_HIDDEN_LEAF, implicitSource);

@@ -209,6 +209,7 @@
 import { incrementCounter } from '../api/counter_store.ts';
 import { canonicalEquals, canonicalJson } from '../concepts/canonical_json.ts';
 import { isJsonObject } from '../concepts/guards.ts';
+import { READ_TIME_LOCATOR_KEYS } from '../concepts/locator.ts';
 import { ACTIVITY_SECTION_TIPO, AUDIT_TIPOS } from '../concepts/section.ts';
 import { canonicalizeStoredSectionId } from '../concepts/section_id.ts';
 import { type MatrixJsonbColumn, readMatrixRecord } from '../db/matrix.ts';
@@ -672,11 +673,11 @@ function isGuardedRelationItem(item: SavePathItem, guarded: readonly string[]): 
 /**
  * Keys the save path REWRITES on every item, whatever the caller sent — never a
  * curator's statement, so never judged: `from_component_tipo` (forced to the
- * slot) and the client-only keys (`paginated_key`, `close_modal`).
+ * slot) and the client-only keys (READ_TIME_LOCATOR_KEYS, `close_modal`).
  */
 const DERIVED_SLOT_REWRITTEN_KEYS: readonly string[] = [
 	'from_component_tipo',
-	'paginated_key',
+	...READ_TIME_LOCATOR_KEYS,
 	'close_modal',
 ];
 

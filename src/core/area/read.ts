@@ -39,14 +39,15 @@ import {
 } from '../relations/picker_constraint.ts';
 import { currentDataLang } from '../resolve/request_lang.ts';
 import { buildStructureContext } from '../resolve/structure_context.ts';
+import { pickerSearchReadFloor } from '../security/link_search.ts';
 import {
 	canOpenAreaPage,
 	getPermissionGrant,
 	getPermissions,
 	type Principal,
 } from '../security/permissions.ts';
-import { withScopedPairs } from '../security/read_floor.ts';
-import { scopeRecords } from '../security/record_scope.ts';
+import { slotPairsOf, withScopedPairs } from '../security/read_floor.ts';
+import { asLinkAdmittedSections, scopeRecords } from '../security/record_scope.ts';
 import { currentRequestId } from '../security/request_context.ts';
 import {
 	resolveWriterChainScope,
@@ -56,6 +57,7 @@ import {
 } from '../security/writer_chain_scope.ts';
 import type { SearchThesaurusResult, TreeSearchScope } from '../ts_object/search.ts';
 import type { TsNodeData } from '../ts_object/ts_object.ts';
+import { trimNodeToScopeColumns } from '../ts_object/ts_object.ts';
 import { readAreaHierarchyData } from './tree.ts';
 
 /** Shape of the tree-area boot item (subset consumed by the permission filter). */
@@ -742,9 +744,63 @@ async function scopeRootTermRecords<T extends { section_tipo?: unknown; section_
 	const admitted = await scopeRecords(
 		principal,
 		addresses,
-		treeScope === null ? {} : { admittedSections: new Set(treeScope.targets) },
+		treeScope === null ? {} : { admittedSections: pickerLinkSections(treeScope) },
 	);
 	return admitted.map((address) => address.term);
+}
+
+/**
+ * THE SECTIONS A VERIFIED TREE PICKER SHOWS (owner ruling 2026-12-30,
+ * WC-2026-12-30-link-targets-not-project-scoped — one rule for every link, the
+ * one whose picker is the thesaurus tree included): the picker link's targets,
+ * admitted without the section grant as before (owner decision (i)), and now
+ * also shown whatever PROJECT their records are in — browse, search and pick.
+ * The caller's dd478 list, the Users rule and a private preset's owner still
+ * bind (record_scope.ts LinkAdmittedSections). Only a scope the server verified
+ * reaches here (resolvePickerCaller: a real pair, a profile WRITE grant, the
+ * tree view, a verified chain); a plain tree read has none and keeps the full
+ * record rule, and so does every tree WRITE.
+ */
+function pickerLinkSections(
+	treeScope: WriterChainScope,
+	admitted: Iterable<string> = treeScope.targets,
+): ReadonlySet<string> {
+	return asLinkAdmittedSections(admitted, treeScope.targets);
+}
+
+/**
+ * A picker's nodes AS THE LINK SHOWS THEM: a node the caller reaches only
+ * because the picker's link shows it (a target record outside their projects)
+ * is a thing to see and pick, never to open or edit: it carries what the link's
+ * config shows plus the tree's navigation entries (term, children — ts_object.ts
+ * trimNodeToScopeColumns, the trim of a section read only through the scope),
+ * and no record affordance (the add / delete buttons answer 0). The record doors refuse such
+ * a record on their own (the full rule); this keeps the node honest about it.
+ * A node the full record rule admits passes untouched (every node of a global
+ * admin: no projects bind one). One batched question
+ * for the page. Shared by the node doors (ts_object/ts_api.ts scopeNodes) and
+ * the picker's search (scopeTreeSearchNodes).
+ */
+export async function pickerNodesAsShown(
+	nodes: readonly TsNodeData[],
+	principal: Principal,
+	treeScope: WriterChainScope,
+): Promise<TsNodeData[]> {
+	const targets = new Set(treeScope.targets);
+	const ofTargets = nodes.filter((node) => targets.has(node.section_tipo));
+	if (ofTargets.length === 0) return [...nodes];
+	// the FULL rule (projects included), with the picker's own section admission
+	const own = await scopeRecords(principal, ofTargets, { admittedSections: targets });
+	const ownKeys = new Set(own.map((node) => node.ts_id));
+	return nodes.map((node) =>
+		!targets.has(node.section_tipo) || ownKeys.has(node.ts_id)
+			? node
+			: {
+					...trimNodeToScopeColumns(node, treeScope.columnPairs),
+					permissions_button_new: 0,
+					permissions_button_delete: 0,
+				},
+	);
 }
 
 /** A root term that addresses a record: a string section_tipo and a canonical section id (the rule parseChildData skips by). */
@@ -852,12 +908,41 @@ async function confineTreeSearch(
 	}
 	const granted = kept.filter((sectionTipo) => !scoped.has(sectionTipo));
 	const termFloor = await treeTermFloor(granted);
+	const floor = treeSearchFloor(termFloor, treeScope, scoped);
 	return {
 		sqo: confined,
-		readFloor: treeSearchFloor(termFloor, treeScope, scoped),
+		readFloor: await pickerSearchFloor(principal, confined, floor, termFloor, treeScope),
 		treeScope,
 		scoped,
 	};
+}
+
+/**
+ * The floor of a PICKER's tree search
+ * (WC-2026-12-30-link-targets-not-project-scoped): a search that stays on the picker link's target sections and on
+ * what the picker shows of them — the node's term (the tree's own floor) and
+ * the pairs the link's config names — is not limited by the caller's projects
+ * (security/link_search.ts pickerSearchReadFloor decides; anything else keeps
+ * `floor`, the ordinary search). No picker scope: `floor`.
+ */
+async function pickerSearchFloor(
+	principal: Principal,
+	sqo: Record<string, unknown>,
+	floor: ReadonlySet<string> | undefined,
+	termFloor: ReadonlySet<string> | undefined,
+	treeScope: WriterChainScope | null,
+): Promise<ReadonlySet<string> | undefined> {
+	if (treeScope === null) return floor;
+	return pickerSearchReadFloor(principal, sqo, floor, {
+		targets: treeScope.targets,
+		// what the tree displays (its term) and the link's own columns: never a
+		// field the link only filters or orders by
+		searchPairs: new Set([...(termFloor ?? []), ...treeScope.columnPairs]),
+		orderPairs: new Set([
+			...(termFloor ?? []),
+			...slotPairsOf(treeScope.node.effectiveConfig, ['show', 'choose']),
+		]),
+	});
 }
 
 /**
@@ -933,11 +1018,12 @@ export async function scopeTreeSearchNodes(
 	treeScope: WriterChainScope | null,
 	scoped: ReadonlySet<string>,
 ): Promise<SearchThesaurusResult> {
-	if (treeScope === null || scoped.size === 0) return found;
-	const { trimNodeToScopeColumns } = await import('../ts_object/ts_object.ts');
+	if (treeScope === null) return found;
+	const shown = await pickerNodesAsShown(found.result, principal, treeScope);
+	if (scoped.size === 0) return { ...found, result: shown };
 	const admissionOf = memoizedTreeAdmission(principal, treeScope);
 	const result: TsNodeData[] = [];
-	for (const node of found.result) {
+	for (const node of shown) {
 		const admission = await admissionOf(node.section_tipo);
 		if (admission === null) continue;
 		result.push(
@@ -983,10 +1069,16 @@ function treeSearchFloor(
 function treeSearchScopeOf(confined: {
 	readFloor?: ReadonlySet<string>;
 	scoped: ReadonlySet<string> | undefined;
+	treeScope?: WriterChainScope | null;
 }): TreeSearchScope {
+	const treeScope = confined.treeScope ?? null;
 	return {
 		...(confined.readFloor === undefined ? {} : { readFloor: confined.readFloor }),
-		admittedSections: confined.scoped,
+		// LEG 1 as before (the sections the scope alone opened); under a picker the
+		// hits' ancestors and siblings in its target sections are shown as the link
+		// shows them (pickerLinkSections).
+		admittedSections:
+			treeScope === null ? confined.scoped : pickerLinkSections(treeScope, confined.scoped ?? []),
 	};
 }
 

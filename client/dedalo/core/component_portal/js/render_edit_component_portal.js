@@ -69,6 +69,7 @@
 	import {get_instance} from '../../common/js/instances.js'
 	import {when_in_dom,dd_request_idle_callback} from '../../common/js/events.js'
 	import {object_to_url_vars, open_window, get_caller_by_model, same_section_id} from '../../common/js/utils/index.js'
+	import {target_row_openable} from './target_open.js'
 	import {ui} from '../../common/js/ui.js'
 	import {render_value} from '../../common/js/utils/render_escape.js'
 	import {render_print_notice, render_published_copy_note, render_relation_list} from '../../section/js/render_common_section.js'
@@ -245,6 +246,9 @@ const render_edit_view = async function(self, options) {
 * @param {boolean} [options.unknown=false] - Answer for a section absent from
 *   every request_config sqo.
 * @returns {boolean}
+* @see target_open.js target_row_openable — the per-ROW half of the rule (the
+*   server's `target_openable` / `existence_only` markers on the row's locator):
+*   an opener is offered only when both halves allow it.
 */
 export const can_open_target = function(self, section_tipo, options={}) {
 
@@ -507,7 +511,8 @@ const render_existence_column = function(options) {
 * @param {Object} options.caller - The `component_portal` instance (`self`).
 * @param {string} options.section_id - The section_id of the linked target record.
 * @param {string} options.section_tipo - The section_tipo of the linked target record.
-* @param {Object} [options.locator] - The row locator (`existence_only` = a withheld record: no opener).
+* @param {Object} [options.locator] - The row locator (`existence_only` = a withheld record,
+*   `target_openable:false` = a record this user may not open: no opener for either).
 * @param {boolean} [options.drag] - `false` never renders the handle (the mosaic hover
 *   overlay and alt table: no drag source there).
 * @returns {DocumentFragment} Fragment containing the button and the (optional) drag handle.
@@ -533,7 +538,11 @@ export const render_column_id = function(options) {
 	// (left-click → edit_record_handler stays a no-op for it, as before).
 	// A withheld RECORD (its locator's existence_only marker, RCX-274) gets no
 	// button either: its section is readable, the record is not.
-		if (!can_open_target(self, section_tipo, {unknown: true}) || is_withheld_record(options.locator)) {
+	// Nor does a row the server marked `target_openable:false` (target_open.js):
+	// the link shows the record's data, but this user may not open the record
+	// itself. The row, its data, its remove button and its drag handle stay.
+		if (!can_open_target(self, section_tipo, {unknown: true})
+			|| !target_row_openable(self, section_tipo, section_id, options.locator)) {
 			// a target the server marked EXISTENCE ONLY shows its section name +
 			// section_id whatever show_section_id says (render_target_existence);
 			// any other unreadable target keeps the previous id-only rendering
@@ -568,8 +577,10 @@ export const render_column_id = function(options) {
 		button_edit.addEventListener('contextmenu', (e) => {
 			e.preventDefault();
 
-			// re-checked at click time: the grant may have changed since render
-			if (!can_open_target(self, section_tipo, {unknown: true})) {
+			// re-checked at click time: the grant may have changed since render,
+			// and so may the row's own marker (a refresh re-reads the entries)
+			if (!can_open_target(self, section_tipo, {unknown: true})
+				|| !target_row_openable(self, section_tipo, section_id, options.locator)) {
 				return
 			}
 

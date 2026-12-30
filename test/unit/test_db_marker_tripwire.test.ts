@@ -1132,6 +1132,25 @@ const DOORS: readonly { name: string; run: () => Promise<unknown> }[] = [
 			(await import('../helpers/acl_identity_fixture.ts')).removeAclIdentityFixture(),
 	},
 	{
+		name: 'installLinkTargetsFixture',
+		run: async () =>
+			(await import('../helpers/link_targets_fixture.ts')).installLinkTargetsFixture(),
+	},
+	{
+		name: 'removeLinkTargetsFixture',
+		run: async () =>
+			(await import('../helpers/link_targets_fixture.ts')).removeLinkTargetsFixture(),
+	},
+	{
+		name: 'sendLinkTargetsRequest',
+		run: async () =>
+			(await import('../helpers/link_targets_fixture.ts')).send({}, {
+				userId: 1,
+				isGlobalAdmin: false,
+				isDeveloper: false,
+			} as never),
+	},
+	{
 		name: 'installCrawlPersonaFixture',
 		run: async () =>
 			(await import('../helpers/crawl_persona_fixture.ts')).installCrawlPersonaFixture(),

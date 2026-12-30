@@ -122,6 +122,14 @@ import {
 	getTermTipos,
 } from '../../core/ts_object/term_resolver.ts';
 import {
+	createExportLinkRun,
+	type ExportLink,
+	type ExportLinkRun,
+	exportLink,
+	exportLinkAdmits,
+	LINK_TARGET_WITHHELD,
+} from '../export/link_reach.ts';
+import {
 	chargeRecordOutput,
 	chargeWalkNode,
 	PATH_NODE_CHARS,
@@ -4527,6 +4535,13 @@ export interface ExportAtomRun {
 	 * Absent = no display carve-out: every crossing takes the full law.
 	 */
 	displayColumn?: ExportDisplayColumn;
+	/**
+	 * What the run remembers about the LINKS it walks through (owner ruling
+	 * 2026-12-30, WC-2026-12-30-link-targets-not-project-scoped — export/link_reach.ts):
+	 * the fields each link shows, the reader's hold on it and the dd478 verdict of
+	 * each target, each asked once per run.
+	 */
+	links: ExportLinkRun;
 	/** Bound of this run's growing memos (record + frontier caches here, the
 	 * projection's caches in export/atoms.ts). Defaults to
 	 * {@link EXPORT_RUN_CACHE_LIMIT}; a gate injects a small one to prove the
@@ -4568,6 +4583,16 @@ export interface ExportDisplayColumn {
  *             among the entries of the index `existenceOf` (the edit form shows
  *             every pointer, D6). Narrow by construction: it admits no read —
  *             `reads` and `frames` must be empty, or nothing is admitted.
+ *   link      (owner ruling 2026-12-30, WC-2026-12-30-link-targets-not-project-scoped)
+ *             the link the crossing was reached THROUGH. A record the record key
+ *             refuses passes when that link shows every component (and frame
+ *             slot) the walk reads there — export/link_reach.ts: the reader's
+ *             dd478 list, the Users section and private presets still bind.
+ *             Asked before the display. Absent = no link rule (a strict walk,
+ *             a computed-inverse address, a cell that cannot name its link).
+ *   declaredHop  a hop of the DECLARED column path: only the hop component's own
+ *             shown set counts, and the column's display never applies (a path
+ *             into the target is beyond the display).
  */
 export type ExportCrossingReach =
 	| 'strict'
@@ -4575,6 +4600,8 @@ export type ExportCrossingReach =
 			readonly reads: readonly string[];
 			readonly frames?: readonly DisplayedFrame[];
 			readonly existenceOf?: string;
+			readonly link?: ExportLink;
+			readonly declaredHop?: true;
 	  };
 
 /** One runtime (section, component) grant the export frontier allowed. */
@@ -4596,6 +4623,7 @@ export function createExportAtomRun(options: { cacheLimit?: number } = {}): Expo
 		existenceCache: new Map(),
 		frontierGrants: new Map(),
 		frontierChildCache: new Map(),
+		links: createExportLinkRun(cacheLimit),
 		cacheLimit,
 	};
 }
@@ -4610,7 +4638,10 @@ export function createExportAtomRun(options: { cacheLimit?: number } = {}): Expo
  * (noteFrontierRefusal) before the throw.
  *
  * Both frontier keys, on the RUNTIME identity the locator actually names — not
- * on the declared segment Gate B already authorized.
+ * on the declared segment Gate B already authorized. The record key has two
+ * admissions after it, in this order ({@link exportCrossingRefusal}): the link
+ * the crossing came through (WC-2026-12-30-link-targets-not-project-scoped) and
+ * the column's display (D4). The component key has none.
  */
 async function assertExportCrossing(
 	run: ExportAtomRun,
@@ -4618,10 +4649,18 @@ async function assertExportCrossing(
 	sectionId: number | string,
 	componentTipo: string | undefined,
 	reach: ExportCrossingReach = 'strict',
-): Promise<void> {
+): Promise<'crossed' | typeof LINK_TARGET_WITHHELD> {
 	const scope = run.frontier;
-	if (scope === undefined || scope.principal === undefined) return;
-	const refused = await exportCrossingRefusal(run, sectionTipo, sectionId, componentTipo, reach);
+	if (scope === undefined || scope.principal === undefined) return 'crossed';
+	const leanedLinks: ExportLink[] = [];
+	const refused = await exportCrossingRefusal(
+		run,
+		sectionTipo,
+		sectionId,
+		componentTipo,
+		reach,
+		leanedLinks,
+	);
 	if (refused !== null) {
 		noteFrontierRefusal(scope, {
 			surface: scope.surface,
@@ -4629,8 +4668,12 @@ async function assertExportCrossing(
 			sectionTipo,
 			...(componentTipo === undefined ? {} : { componentTipo }),
 			sectionId,
-			key: refused,
+			key: refusedKey(refused),
 		});
+		// WITHHELD, not refused: the walk reads nothing there and exports the
+		// `restricted` marker in the target's place. Nothing was read under a
+		// grant, so no grant is recorded; the note above makes the export `narrowed`.
+		if (refused === LINK_TARGET_WITHHELD) return LINK_TARGET_WITHHELD;
 		throw new DedaloError('perm.denied', {
 			message: `export frontier: no ${refused} access to ${sectionTipo}${componentTipo === undefined ? '' : `.${componentTipo}`} (record ${sectionId}) — the export would have emitted a value the caller cannot read`,
 			coordinates: {
@@ -4643,18 +4686,43 @@ async function assertExportCrossing(
 			},
 		});
 	}
-	// ALLOWED: remember the pair, so a later read of the finished export can
-	// re-ask it (ExportAtomRun.frontierGrants). A crossing with no component
-	// consulted no component grant, so there is nothing to re-ask.
+	recordCrossingGrants(run, sectionTipo, componentTipo, leanedLinks);
+	return 'crossed';
+}
+
+/** The frontier key a noted refusal names: a withheld target is a RECORD the caller may not read. */
+function refusedKey(
+	refused: 'component' | 'record' | typeof LINK_TARGET_WITHHELD,
+): 'component' | 'record' {
+	return refused === LINK_TARGET_WITHHELD ? 'record' : refused;
+}
+
+/**
+ * What an ALLOWED crossing leaned on, remembered so a later read of the finished
+ * export can re-ask it (ExportAtomRun.frontierGrants): the component pair (a
+ * crossing with no component consulted no component grant), and the reader's own
+ * grant on each LINK that admitted it — a declared path step is re-asked by
+ * Gate B, any other is recorded here.
+ */
+function recordCrossingGrants(
+	run: ExportAtomRun,
+	sectionTipo: string,
+	componentTipo: string | undefined,
+	leanedLinks: readonly ExportLink[],
+): void {
 	if (componentTipo !== undefined && componentTipo !== '') {
-		const grantKey = `${sectionTipo}\u0000${componentTipo}`;
-		if (!run.frontierGrants.has(grantKey)) {
-			run.frontierGrants.set(grantKey, {
-				section_tipo: sectionTipo,
-				component_tipo: componentTipo,
-			});
-		}
+		recordFrontierGrant(run, sectionTipo, componentTipo);
 	}
+	for (const link of leanedLinks) {
+		if (!link.declared) recordFrontierGrant(run, link.sectionTipo, link.tipo);
+	}
+}
+
+/** One runtime (section, component) grant the walk leaned on (ExportAtomRun.frontierGrants). */
+function recordFrontierGrant(run: ExportAtomRun, sectionTipo: string, componentTipo: string): void {
+	const grantKey = `${sectionTipo}\u0000${componentTipo}`;
+	if (run.frontierGrants.has(grantKey)) return;
+	run.frontierGrants.set(grantKey, { section_tipo: sectionTipo, component_tipo: componentTipo });
 }
 
 /**
@@ -4670,7 +4738,9 @@ async function exportCrossingRefusal(
 	sectionId: number | string,
 	componentTipo: string | undefined,
 	reach: ExportCrossingReach = 'strict',
-): Promise<'component' | 'record' | null> {
+	/** Receives the links an admitted crossing leaned on (the walk records them). */
+	leanedLinks?: ExportLink[],
+): Promise<'component' | 'record' | typeof LINK_TARGET_WITHHELD | null> {
 	const scope = run.frontier;
 	if (scope === undefined || scope.principal === undefined) return null;
 	if (
@@ -4687,14 +4757,63 @@ async function exportCrossingRefusal(
 		allowed = await exportRecordKeyAdmits(run, scope, sectionTipo, sectionId);
 		setBoundedRunMemo(run.frontierRecordCache, key, allowed, run.cacheLimit);
 	}
-	if (allowed) return null;
-	// THE DISPLAY CARVE-OUT (D4) — asked only AFTER the record key refused, and
-	// never memoized with it: the record answer is the principal's, the display
-	// answer is one host record's column.
-	if (reach !== 'strict' && (await displayAdmits(run, sectionTipo, sectionId, reach))) {
+	if (allowed || reach === 'strict') return allowed ? null : 'record';
+	return beyondRecordKey(run, scope.principal, { sectionTipo, sectionId }, reach, leanedLinks);
+}
+
+/**
+ * The two admissions AFTER the record key refused, in order — never memoized
+ * with it: the record answer is the principal's, these are one path's.
+ *  1. THE LINK (owner ruling 2026-12-30). When it shows every read and ONLY the
+ *     reader's dd478 list keeps the record back, the answer is neither crossed
+ *     nor refused (LINK_TARGET_WITHHELD) — decided before the display, which
+ *     withholds such a target too (it draws the same marker).
+ *  2. THE DISPLAY CARVE-OUT (D4): one host record's column. Never for a declared
+ *     hop (a path into the target is beyond the display).
+ */
+async function beyondRecordKey(
+	run: ExportAtomRun,
+	principal: Principal,
+	target: { sectionTipo: string; sectionId: number | string },
+	reach: Exclude<ExportCrossingReach, 'strict'>,
+	leanedLinks: ExportLink[] | undefined,
+): Promise<'record' | typeof LINK_TARGET_WITHHELD | null> {
+	const { sectionTipo, sectionId } = target;
+	const leaned = await linkAdmits(run, principal, sectionTipo, sectionId, reach);
+	if (leaned === LINK_TARGET_WITHHELD) return LINK_TARGET_WITHHELD;
+	if (leaned !== null) {
+		leanedLinks?.push(...leaned);
 		return null;
 	}
-	return 'record';
+	if (reach.declaredHop === true) return 'record';
+	return (await displayAdmits(run, sectionTipo, sectionId, reach)) ? null : 'record';
+}
+
+/**
+ * Owner ruling 2026-12-30 (WC-2026-12-30-link-targets-not-project-scoped): a record
+ * reached through a link the reader holds is exported whatever project it is in, for
+ * the fields that link shows (export/link_reach.ts — the reader's dd478 list, the
+ * Users section and private presets still bind). The links the answer leans on;
+ * LINK_TARGET_WITHHELD when only the reader's dd478 list keeps the record back (a
+ * global admin's only possible answer here: their record key IS that list); or
+ * null: no link under this crossing, a computed inverse's address, a link that
+ * does not show what is read.
+ */
+async function linkAdmits(
+	run: ExportAtomRun,
+	principal: Principal,
+	sectionTipo: string,
+	sectionId: number | string,
+	reach: Exclude<ExportCrossingReach, 'strict'>,
+): Promise<readonly ExportLink[] | typeof LINK_TARGET_WITHHELD | null> {
+	if (reach.link === undefined || reach.existenceOf !== undefined) return null;
+	return exportLinkAdmits(run.links, principal, {
+		link: reach.link,
+		sectionTipo,
+		sectionId,
+		reads: [...reach.reads, ...(reach.frames ?? []).map((frame) => frame.frameTipo)],
+		hopOnly: reach.declaredHop === true,
+	});
 }
 
 /** The frontier's RECORD key for one crossing: a record the caller may read, or one that is not there. */
@@ -4824,10 +4943,15 @@ export async function exportCrossingAllowed(
  * subdatum floor, implicit = {@link exportImplicitChildren}).
  * `reach` (D4): a crossing of a plain relation column's display walk passes
  * the components it will read there, so a record the read displays may be
- * crossed; the parents chain and the media walk pass 'strict'.
+ * crossed; the parents chain and the media walk pass 'strict'. A fan-out
+ * crossing also passes the LINK it is expanding (owner ruling 2026-12-30): a
+ * record that link shows the read fields of is crossed whatever its project.
  *
- * Returns true (the CellFrontier contract): the export law never skips, it
- * throws.
+ * Returns true when crossed. FALSE only under a link (`reach.link`): the link
+ * shows every read and the reader's own dd478 list withholds the record — the
+ * caller reads nothing there and exports the `restricted` marker in its place
+ * (atoms.ts emitWithheldAtom). Every other refusal THROWS: the export law never
+ * skips silently.
  */
 export async function exportCrossRecord(
 	run: ExportAtomRun,
@@ -4835,8 +4959,7 @@ export async function exportCrossRecord(
 	sectionId: number | string,
 	reach: ExportCrossingReach,
 ): Promise<boolean> {
-	await assertExportCrossing(run, sectionTipo, sectionId, undefined, reach);
-	return true;
+	return (await assertExportCrossing(run, sectionTipo, sectionId, undefined, reach)) === 'crossed';
 }
 
 /**
@@ -5063,7 +5186,22 @@ export interface ExportLeafAtom {
 		index: number;
 		id?: number | string;
 		mainComponentTipo?: string;
+		/** The reader's dd478 list keeps this target back: nothing is read there, the marker is exported. */
+		withheld?: boolean;
 	}[];
+	/**
+	 * A DECLARED HOP stopped at a target the reader's dd478 list keeps back (the
+	 * link shows the next step there): the raw position of that locator on this
+	 * event's owner. The event carries no value — the column shows the
+	 * `restricted` marker at that position (atoms.ts walkFieldAtoms).
+	 */
+	withheldAt?: number;
+	/**
+	 * A relation leaf's own LINK on the walk's path (export/link_reach.ts): what the
+	 * projection's fan-out continues from. Absent when the walk lifts nothing
+	 * (a strict walk) or the leaf stores no locators.
+	 */
+	link?: ExportLink;
 }
 
 /**
@@ -5079,6 +5217,9 @@ export async function resolveRecordAtoms(
 	/** What an existence-only pointer of the leaf gives: its address, or — a walk
 	 * that reads files, not text — nothing, uncrossed (D8, RDA-364). */
 	existenceOnly: 'address' | 'skip' = 'address',
+	/** Whether a record reached through a link the reader holds may be crossed for
+	 * the fields that link shows (owner ruling 2026-12-30). Never for a strict walk. */
+	throughLinks = false,
 ): Promise<ExportLeafAtom[]> {
 	const chain = field.sourceChain.filter(
 		(step): step is ExportChainStep => step.kind !== 'system' && step.kind !== 'degraded',
@@ -5092,6 +5233,8 @@ export async function resolveRecordAtoms(
 		ownerId: number | string,
 		previous: HopLink | null,
 		reachedBy: number,
+		/** The link the walk came through to reach this owner (null at the root). */
+		cameThrough: ExportLink | null,
 	): Promise<void> => {
 		const step = chain[position] as ExportChainStep;
 		// Legacy guard: an empty component_tipo ends the subtree (no atoms).
@@ -5105,6 +5248,8 @@ export async function resolveRecordAtoms(
 			reachedBy,
 			parent: previous,
 		};
+		// This step AS A LINK: a declared hop, or the leaf the fan-out starts from.
+		const link = throughLinks ? exportLink(cameThrough, step.tipo, ownerTipo, true) : undefined;
 
 		if (position < chain.length - 1) {
 			// Relation HOP: the step's locators (stored slice or computed), recurse
@@ -5142,8 +5287,28 @@ export async function resolveRecordAtoms(
 				// Number() made it 65686, and the leaf then asked the service for a
 				// different record). WC-2026-08-10-section-id-int-canonical.
 				const nextOwnerId = canonicalizeStoredSectionId(locator.section_id) as number | string;
-				await assertExportCrossing(run, locator.section_tipo, nextOwnerId, nextTipo);
-				await walk(position + 1, locator.section_tipo, nextOwnerId, here, index);
+				// Through a link that SHOWS the next step's component there, the record
+				// is crossed whatever project it is in (owner ruling 2026-12-30).
+				const crossing = await assertExportCrossing(
+					run,
+					locator.section_tipo,
+					nextOwnerId,
+					nextTipo,
+					hopReach(link, nextTipo),
+				);
+				if (crossing === LINK_TARGET_WITHHELD) {
+					// the reader's dd478 list keeps this target back: the walk stops
+					// here and the column shows the marker at this locator's position
+					out.push({
+						step: chain[chain.length - 1] as ExportChainStep,
+						ownerSectionTipo: ownerTipo,
+						ownerSectionId: ownerId,
+						...materializeHopPath(here),
+						withheldAt: index,
+					});
+					continue;
+				}
+				await walk(position + 1, locator.section_tipo, nextOwnerId, here, index, link ?? null);
 			}
 			return;
 		}
@@ -5162,65 +5327,124 @@ export async function resolveRecordAtoms(
 			...materializeHopPath(here),
 		};
 		if (getColumnNameByModel(step.model) === 'relation') {
-			const owner = await loadExportRecord(run, ownerTipo, ownerId);
-			const bag = await exportStepLocators(owner, ownerTipo, ownerId, step);
-			const locators: NonNullable<ExportLeafAtom['locators']> = [];
-			const pointers: {
-				locator: StoredLocator;
-				index: number;
-				sectionTipo: string;
-				sectionId: number | string;
-			}[] = [];
-			for (const [index, locator] of bag.entries()) {
-				if (typeof locator?.section_tipo !== 'string' || locator.section_id === undefined) {
-					continue;
-				}
-				// charged before its scope is asked (RDA-365)
-				await chargeWalkNode(run.recordTally);
-				pointers.push({
-					locator,
-					index,
-					sectionTipo: locator.section_tipo,
-					sectionId: locator.section_id,
-				});
-			}
-			const existence = await exportExistenceOnly(run, step.tipo, pointers);
-			for (const [position, pointer] of pointers.entries()) {
-				const { locator, index, sectionTipo: targetTipo, sectionId: targetId } = pointer;
-				const isExistenceOnly = existence[position] === true;
-				if (isExistenceOnly && existenceOnly === 'skip') continue;
-				// A relation LEAF is a frontier crossing too: the projection resolves
-				// each of these targets into a label (atoms.ts → cellOpts.loadRecord),
-				// so the target record's data reaches the deliverable exactly as a
-				// hop's would. The component key names no component — the leaf reads
-				// the TARGET's label through its own ontology, not a declared tipo.
-				// Inside a plain relation column's display walk (D4) the bare target
-				// identity leans on the display; what is READ there is asked again,
-				// per component, by the projection's own crossing.
-				// An EXISTENCE-ONLY relation_index pointer (D8) is crossed for its
-				// address alone — the projection emits it as name + id and reads
-				// nothing there (atoms.ts emitExistenceAtom).
-				await assertExportCrossing(run, targetTipo, targetId, undefined, {
-					reads: [],
-					...(isExistenceOnly ? { existenceOf: step.tipo } : {}),
-				});
-				locators.push({
-					sectionTipo: targetTipo,
-					sectionId: targetId,
-					index,
-					// The dataframe pairing key travels with the locator (PHP :871-79:
-					// id_key = $locator->id, main = $locator->main_component_tipo ?? tipo).
-					id: (locator as { id?: number | string }).id,
-					mainComponentTipo: (locator as { main_component_tipo?: string }).main_component_tipo,
-				});
-			}
-			atom.locators = locators;
+			atom.locators = await crossLeafTargets(
+				run,
+				step,
+				{ sectionTipo: ownerTipo, sectionId: ownerId },
+				existenceOnly,
+				link,
+			);
+			if (link !== undefined) atom.link = link;
 		}
 		out.push(atom);
 	};
 
-	await walk(0, sectionTipo, sectionId, null, -1);
+	await walk(0, sectionTipo, sectionId, null, -1, null);
 	return out;
+}
+
+/**
+ * A relation LEAF's targets on its owner record, each CROSSED: the valid stored
+ * locators with their RAW positions (resolveRecordAtoms, the leaf branch).
+ */
+async function crossLeafTargets(
+	run: ExportAtomRun,
+	step: ExportChainStep,
+	ownerAddress: { sectionTipo: string; sectionId: number | string },
+	existenceOnly: 'address' | 'skip',
+	link: ExportLink | undefined,
+): Promise<NonNullable<ExportLeafAtom['locators']>> {
+	const { sectionTipo: ownerTipo, sectionId: ownerId } = ownerAddress;
+	const owner = await loadExportRecord(run, ownerTipo, ownerId);
+	const bag = await exportStepLocators(owner, ownerTipo, ownerId, step);
+	const locators: NonNullable<ExportLeafAtom['locators']> = [];
+	const pointers = await leafPointers(run, bag);
+	const existence = await exportExistenceOnly(run, step.tipo, pointers);
+	for (const [position, pointer] of pointers.entries()) {
+		const { locator, index, sectionTipo: targetTipo, sectionId: targetId } = pointer;
+		const isExistenceOnly = existence[position] === true;
+		if (isExistenceOnly && existenceOnly === 'skip') continue;
+		// A relation LEAF is a frontier crossing too: the projection resolves
+		// each of these targets into a label (atoms.ts → cellOpts.loadRecord),
+		// so the target record's data reaches the deliverable exactly as a
+		// hop's would. The component key names no component — the leaf reads
+		// the TARGET's label through its own ontology, not a declared tipo.
+		// The bare target identity leans first on the leaf's own LINK (owner
+		// ruling 2026-12-30), then — inside a plain relation column's display
+		// walk (D4) — on the display; what is READ there is asked again, per
+		// component, by the projection's own crossing.
+		// An EXISTENCE-ONLY relation_index pointer (D8) is crossed for its
+		// address alone — the projection emits it as name + id and reads
+		// nothing there (atoms.ts emitExistenceAtom).
+		const crossing = await assertExportCrossing(
+			run,
+			targetTipo,
+			targetId,
+			undefined,
+			leafReach(step.tipo, isExistenceOnly, link),
+		);
+		locators.push({
+			sectionTipo: targetTipo,
+			sectionId: targetId,
+			index,
+			// the reader's dd478 list keeps it back: the projection reads nothing
+			// there and exports the marker (atoms.ts fanOutRelation)
+			...(crossing === LINK_TARGET_WITHHELD ? { withheld: true } : {}),
+			// The dataframe pairing key travels with the locator (PHP :871-79:
+			// id_key = $locator->id, main = $locator->main_component_tipo ?? tipo).
+			id: (locator as { id?: number | string }).id,
+			mainComponentTipo: (locator as { main_component_tipo?: string }).main_component_tipo,
+		});
+	}
+	return locators;
+}
+
+/** One valid stored locator of a relation leaf, with its RAW position. */
+interface LeafPointer {
+	locator: StoredLocator;
+	index: number;
+	sectionTipo: string;
+	sectionId: number | string;
+}
+
+/** The valid locators of a leaf's bag, each charged before its scope is asked (RDA-365). */
+async function leafPointers(
+	run: ExportAtomRun,
+	bag: readonly StoredLocator[],
+): Promise<LeafPointer[]> {
+	const pointers: LeafPointer[] = [];
+	for (const [index, locator] of bag.entries()) {
+		if (typeof locator?.section_tipo !== 'string' || locator.section_id === undefined) {
+			continue;
+		}
+		await chargeWalkNode(run.recordTally);
+		pointers.push({
+			locator,
+			index,
+			sectionTipo: locator.section_tipo,
+			sectionId: locator.section_id,
+		});
+	}
+	return pointers;
+}
+
+/** The reach of a relation LEAF's bare target: an existence-only pointer's address, the leaf's link. */
+function leafReach(
+	leafTipo: string,
+	isExistenceOnly: boolean,
+	link: ExportLink | undefined,
+): ExportCrossingReach {
+	return {
+		reads: [],
+		...(isExistenceOnly ? { existenceOf: leafTipo } : {}),
+		...(link === undefined ? {} : { link }),
+	};
+}
+
+/** The reach of a DECLARED hop: the full law, or — through a link — the hop's own shown set. */
+function hopReach(link: ExportLink | undefined, nextTipo: string | undefined): ExportCrossingReach {
+	if (link === undefined || nextTipo === undefined) return 'strict';
+	return { reads: [nextTipo], link, declaredHop: true };
 }
 
 /**

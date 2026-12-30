@@ -38,9 +38,14 @@ import { sql } from '../db/postgres.ts';
 import { DedaloError } from '../errors/dedalo_error.ts';
 import { findRecordTable, getSectionTableVerdict } from '../ontology/resolver.ts';
 import { runSearch } from '../search/search_statement.ts';
-import { buildRowsInScopeSql, buildSearchSql, type RecordIntent } from '../search/sql_assembler.ts';
-import { type AllowListJudge, globalAdminAllowList } from './filter_records.ts';
-import { frontierRecordReference } from './frontier_scope.ts';
+import {
+	buildRowsInScopeSql,
+	buildSearchSql,
+	linkSearchGates,
+	type RecordIntent,
+} from '../search/sql_assembler.ts';
+import { type AllowListJudge, globalAdminAllowList, recordAllowList } from './filter_records.ts';
+import { asLinkFloor, frontierRecordReference } from './frontier_scope.ts';
 import { getPermissions, type Principal } from './permissions.ts';
 import { admitRecords, noteScopeConsulted } from './scope_ledger.ts';
 import { USERS_SECTION } from './user_identity.ts';
@@ -120,6 +125,8 @@ async function visibleSectionIds(
 	sectionIds: readonly number[],
 	principal: Principal,
 	intent: RecordIntent = 'read',
+	/** Asked through a verified link ({@link LinkAdmittedSections}): the projects rule is lifted. */
+	throughLink = false,
 ): Promise<Set<number>> {
 	noteScopeConsulted();
 	const visible = new Set<number>();
@@ -140,7 +147,13 @@ async function visibleSectionIds(
 		// — section_id_int_tripwire ratchets this file at zero), and every use
 		// below canonicalizes through Number() anyway.
 		const rows = await runSearch<{ section_id: unknown }>(
-			await buildSearchSql(scopeSqo, { principal, idsOnly: true, recordIntent: intent }),
+			await buildSearchSql(scopeSqo, {
+				principal,
+				idsOnly: true,
+				recordIntent: intent,
+				// the assembler's own link rule: projects lifted, dd478 / Users / private presets kept
+				...(throughLink ? { readFloor: asLinkFloor(undefined) } : {}),
+			}),
 		);
 		for (const row of rows) visible.add(Number(row.section_id));
 	}
@@ -206,6 +219,32 @@ export async function storedTargetInScope(
 		USERS_SECTION,
 	);
 	return scoped === null || principalCanAccessRecord(sectionTipo, address, principal, 'read');
+}
+
+/**
+ * May a reader who holds a LINK see what it shows of the stored target? (owner ruling
+ * 2026-12-30, WC-2026-12-30-link-targets-not-project-scoped): a link the reader may read
+ * always resolves, whatever PROJECT the target is in. The one record rule left is the
+ * reader's own dd478 list, which hides a record everywhere, from an admin too. Where
+ * there is no record of ours to judge, {@link storedTargetInScope}'s answers stand.
+ *
+ * For DISPLAY of a STORED locator only. Opening or editing the target still asks
+ * {@link principalCanAccessRecord}; a locator the CLIENT supplied goes through
+ * {@link filterPickedLocators}; publication keeps {@link storedTargetInScope}.
+ */
+export async function linkTargetVisible(
+	principal: Principal,
+	sectionTipo: string,
+	sectionId: unknown,
+): Promise<boolean> {
+	noteScopeConsulted();
+	const verdict = await getSectionTableVerdict(sectionTipo);
+	if (verdict.kind === 'unrecognized') return false;
+	if (verdict.table === null) return true;
+	const address = await frontierRecordReference(sectionTipo, sectionId);
+	if (address === null) return false;
+	if (address === 'external') return true;
+	return admittedByList(await recordAllowList(principal), sectionTipo, address);
 }
 
 /**
@@ -497,7 +536,11 @@ export async function scopeInverseReferenceHits<
 	// answer would be a wire change nobody asked for.
 	const visible = new Map<string, Set<number>>();
 	for (const [sectionTipo, ids] of probeIds) {
-		visible.set(sectionTipo, await visibleSectionIds(sectionTipo, [...ids], principal));
+		const throughLink = linkSectionsOf(admittedSections).has(sectionTipo);
+		visible.set(
+			sectionTipo,
+			await visibleSectionIds(sectionTipo, [...ids], principal, 'read', throughLink),
+		);
 	}
 	return granted.filter(
 		(hit) => visible.get(hit.section_tipo)?.has(Number(hit.section_id)) === true,
@@ -676,6 +719,35 @@ export async function scopeRecords(
 	return scopeAddressList(principal, target, options);
 }
 
+/**
+ * A door's admitted sections that also carry A VERIFIED LINK'S TARGET SECTIONS (owner
+ * ruling 2026-12-30, WC-2026-12-30-link-targets-not-project-scoped): the tree picker of
+ * a link shows the records of the link's targets whatever PROJECT they are in, as the
+ * link's own search does. A record of a `linkSections` member is judged as a search
+ * through the link judges it (search/sql_assembler.ts, a {@link asLinkFloor} floor):
+ * the caller's dd478 list, the Users rule and the owner of a private preset still bind.
+ *
+ * It rides the `admittedSections` every tree door already threads, so no door can pass
+ * the one and forget the other. Minted on the server only, from a picker scope the
+ * server verified (area/read.ts pickerLinkSections); a READ admission, never a write's.
+ */
+export interface LinkAdmittedSections extends ReadonlySet<string> {
+	readonly linkSections: ReadonlySet<string>;
+}
+
+/** `admitted` (LEG 1, as before) carrying the link's target sections (LEG 2 lifted on them). */
+export function asLinkAdmittedSections(
+	admitted: Iterable<string>,
+	linkSections: Iterable<string>,
+): LinkAdmittedSections {
+	return Object.assign(new Set(admitted), { linkSections: new Set(linkSections) });
+}
+
+/** The link target sections an admission carries ({@link LinkAdmittedSections}), or none. */
+function linkSectionsOf(admitted: ReadonlySet<string>): ReadonlySet<string> {
+	return (admitted as Partial<LinkAdmittedSections>).linkSections ?? NO_ADMITTED_SECTIONS;
+}
+
 /** Options of the list shape of {@link scopeRecords}. */
 export interface ScopeRecordsOptions {
 	/**
@@ -775,6 +847,57 @@ export async function filterLocatorsInScope<T extends Record<string, unknown>>(
 		const address = scopedLocatorAddress(locator, usersSectionTipo);
 		return address === null || admitted.get(address.section_tipo)?.has(address.section_id) === true;
 	});
+}
+
+/** The link targets a pick is free of the projects rule in: every one whose search is not gated (linkSearchGates). */
+async function freeLinkSections(linkTargets: ReadonlySet<string>): Promise<ReadonlySet<string>> {
+	const free = new Set<string>();
+	for (const section of linkTargets) if (!(await linkSearchGates(section))) free.add(section);
+	return free;
+}
+
+/** The picks of free link targets the principal's own record list does not withhold (linkTargetVisible). */
+async function visibleLinkTargets<T extends Record<string, unknown>>(
+	locators: readonly T[],
+	principal: Principal,
+): Promise<T[]> {
+	const visible: T[] = [];
+	for (const locator of locators) {
+		if (await linkTargetVisible(principal, locator.section_tipo as string, locator.section_id)) {
+			visible.push(locator);
+		}
+	}
+	return visible;
+}
+
+/**
+ * CLIENT-SUPPLIED locators of a LINK the caller holds: the values picked in a search
+ * panel or an unsaved form. Picking follows the search that offered them
+ * (sql_assembler.ts {@link linkSearchGates}): a target in one of the link's CONFIGURED
+ * sections is judged by the caller's dd478 list alone; any other locator (a section the
+ * link does not target, the Users section, a private preset) keeps the full
+ * {@link filterLocatorsInScope} rule. `linkTargets` comes from the server's config.
+ */
+export async function filterPickedLocators<T extends Record<string, unknown>>(
+	locators: readonly T[],
+	principal: Principal | undefined,
+	linkTargets: ReadonlySet<string>,
+): Promise<T[]> {
+	if (principal === undefined || locators.length === 0) return [...locators];
+	const free = await freeLinkSections(linkTargets);
+	const isFree = (locator: T): boolean =>
+		typeof locator.section_tipo === 'string' && free.has(locator.section_tipo);
+	const judged = new Set<T>(
+		await filterLocatorsInScope(
+			locators.filter((locator) => !isFree(locator)),
+			principal,
+			USERS_SECTION,
+		),
+	);
+	for (const locator of await visibleLinkTargets(locators.filter(isFree), principal)) {
+		judged.add(locator);
+	}
+	return locators.filter((locator) => judged.has(locator));
 }
 
 /**

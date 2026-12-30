@@ -16,7 +16,7 @@
 		"src/core/api/handlers/dd_component_info.ts": 3,
 		"src/core/api/handlers/dd_component_portal_api.ts": 1,
 		"src/core/api/handlers/dd_component_text_area_api.ts": 9,
-		"src/core/api/handlers/dd_core_api/count.ts": 3,
+		"src/core/api/handlers/dd_core_api/count.ts": 2,
 		"src/core/api/handlers/dd_core_api/create.ts": 2,
 		"src/core/api/handlers/dd_core_api/delete.ts": 3,
 		"src/core/api/handlers/dd_core_api/duplicate.ts": 3,
@@ -39,7 +39,7 @@
 		"src/core/api/handlers/media_action_context.ts": 8,
 		"src/core/api/handlers/menu.ts": 4,
 		"src/core/api/handlers/section_terms_access.ts": 1,
-		"src/core/area/read.ts": 10,
+		"src/core/area/read.ts": 9,
 		"src/core/area_maintenance/user_stats.ts": 7,
 		"src/core/area_maintenance/widgets/add_hierarchy.ts": 1,
 		"src/core/area_maintenance/widgets/build_database_version.ts": 11,
@@ -168,7 +168,7 @@
 		"src/core/section/indexation_grid.ts": 9,
 		"src/core/section/list_definitions/time_machine_list.ts": 1,
 		"src/core/section/locks.ts": 3,
-		"src/core/section/read.ts": 67,
+		"src/core/section/read.ts": 65,
 		"src/core/section/read_facade.ts": 13,
 		"src/core/section/read_source.ts": 1,
 		"src/core/section/record/create_record.ts": 4,
@@ -200,13 +200,12 @@
 		"src/core/security/legacy_password_migration.ts": 1,
 		"src/core/security/password_reset.ts": 1,
 		"src/core/security/permissions.ts": 5,
-		"src/core/security/read_floor.ts": 7,
 		"src/core/security/revocation.ts": 4,
 		"src/core/security/root_password_reset.ts": 2,
 		"src/core/security/scope_ledger.ts": 1,
 		"src/core/security/user_identity.ts": 14,
 		"src/core/security/write_door.ts": 1,
-		"src/core/security/writer_chain_scope.ts": 9,
+		"src/core/security/writer_chain_scope.ts": 6,
 		"src/core/test_data/seed.ts": 1,
 		"src/core/test_data/test_corpus/ensure.ts": 1,
 		"src/core/test_data/test_tld_materialize.ts": 1,
@@ -256,8 +255,8 @@
 		"tools/tool_upload/server/index.ts": 1
 	},
 	"summary": {
-		"files": 252,
-		"total": 1283
+		"files": 251,
+		"total": 1269
 	},
 	"fingerprints": {
 		"src/ai/mcp/activity.ts": ["13113fa528ef"],
@@ -325,7 +324,7 @@
 			"c55f41e66dae",
 			"deb179a47a95"
 		],
-		"src/core/api/handlers/dd_core_api/count.ts": ["22bb0cf3bfef", "6d7e865baeb6", "795075eca9fe"],
+		"src/core/api/handlers/dd_core_api/count.ts": ["6d7e865baeb6", "795075eca9fe"],
 		"src/core/api/handlers/dd_core_api/create.ts": ["5ed335b26aca", "bfc46acb5716"],
 		"src/core/api/handlers/dd_core_api/delete.ts": ["21a0971a0f48", "2e0df9f4896c", "4c52c0394a74"],
 		"src/core/api/handlers/dd_core_api/duplicate.ts": [
@@ -481,7 +480,6 @@
 			"67a7c13d0686",
 			"8d64ec7b1791",
 			"94dfe91c7211",
-			"a52dab5b752e",
 			"d6ab9331630c"
 		],
 		"src/core/area_maintenance/user_stats.ts": [
@@ -1219,7 +1217,6 @@
 			"3a8652da1d3d",
 			"3bac893fdd2d",
 			"3e686885d5c8",
-			"42000f609e3f",
 			"441963243d6d",
 			"498cce4fd5f6",
 			"4cb54b58a36c",
@@ -1257,7 +1254,6 @@
 			"c93588f03786",
 			"d19a52a56c46",
 			"d6c73875d6dd",
-			"da8f63add1b2",
 			"defea98db568",
 			"e2f98b393b4c",
 			"e366fd737cd0",
@@ -1473,15 +1469,6 @@
 			"a2900ac78e99",
 			"e8a5e09c195d"
 		],
-		"src/core/security/read_floor.ts": [
-			"158494bd7e3e",
-			"2782aec754a3",
-			"33eeae0326f9",
-			"bd738a28bbcb",
-			"c5129e5cb9c2",
-			"ceb6a405cd9e",
-			"eb7f09a5972b"
-		],
 		"src/core/security/revocation.ts": [
 			"218e895b9487",
 			"2970cff77f6d",
@@ -1511,11 +1498,8 @@
 			"0c0a1335e2ec",
 			"2a969d1ed10a",
 			"7129dd71d364",
-			"7ae44420d1da",
-			"81637eebc4c4",
 			"8f55256049c1",
 			"95cb6b5fd359",
-			"98c257c567c8",
 			"c4bb13e5569a"
 		],
 		"src/core/test_data/seed.ts": ["5be5bd7a2e71"],

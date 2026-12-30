@@ -9,12 +9,17 @@
  *   behaviour: scope_records_native *a row about a record out of the reader’s scope*
  * - SEC7-084: expandFixedFilter + readStoredComponentData ACL/scope/secretValue redaction;
  *   the redaction: secret_value_never_raw_native *a stored slice inside a resolved answer*
- * - SEC7-085: resolveLocatorLabels enforces section grant + record scope + label ACL
+ * - SEC7-085: resolveLocatorLabels: a label the link's own config names is served to
+ *   whoever reads the link (the edit portal's floor); one it does not name still asks
+ *   the section and component grants; the record rule is the reader's dd478 list
+ *   (owner ruling 2026-12-30, WC-2026-12-30-link-targets-not-project-scoped — a target
+ *   of another project is shown, not marked)
  * - SEC7-086: preset_judge normalizes scalar sources + judges aliases/field_value/hierarchy_terms/dynamic
  * - SEC7-087: preset_judge componentPairs/ddoMapPairs check ALL sections in multi-section arrays
  * - SEC7-088: buildDdInfoChain enforces section/component grants, record scope, and secretValue redaction;
  *   the redaction: secret_value_never_raw_native, as SEC7-084's
- * - SEC7-089: configChildrenArePerTarget covers relation_children; relation_list enforces interactive scope
+ * - SEC7-089: configChildrenArePerTarget covers relation_children; relation_list judges a
+ *   forward target by the reader's dd478 list (same ruling), an inverse pointer as before
  * - SEC7-090: indexation_grid redacts secretValue models before extracting atoms;
  *   behaviour: secret_value_never_raw_native, as SEC7-084's
  * - SEC7-091: external_source IRI reads check ddoIsAuthorized
@@ -31,8 +36,8 @@
  * doors on a built situation (zzazr), each leg beside an unscoped control. SEC7-084's
  * outcome gate is fixed_filter_expansion_native, SEC7-094's
  * ts_node_children_affordance_bound_native, SEC7-093's ts_object_related_inverse_icon_native.
- * Mutants, each red: checkLocatorLabelAccess answering 'allow' → 085;
- * canCrossInteractiveTarget returning true → 089; inDdInfoScope returning true, every
+ * Mutants, each red: checkLocatorLabelAccess answering 'allow' → 085 (its dd478 twin);
+ * canCrossInteractiveTarget returning true → 089 (its dd478 twin); inDdInfoScope returning true, every
  * record a thesaurus one or none, the start gate gone, the label closing a cut chain, the walk memo dropped, the emission's memo not handed down →
  * 088; externalSourceTipo without its media fallback, or without its refusal → 091.
  */
@@ -243,6 +248,7 @@ const GP = `${TLD}24`;
 const GM = `${TLD}25`;
 const SB = `${TLD}26`; // the 'M' badge of that row: a portal → T with its own one-hop map
 const SW = `${TLD}19`; // a password, shown as a text element of that row
+const SIM = `${TLD}27`; // a select → T with NO config of its own: its label is implicit
 const LANG = 'lg-nolan';
 const IN = 975_611;
 const OUT = 975_612;
@@ -308,6 +314,7 @@ const SITUATION = situation({
 			model: 'component_portal',
 			properties: { source: { request_config: [{ show: { ddo_map: [{ tipo: TN }] } }] } },
 		},
+		{ tipo: SIM, parent: S, model: 'component_select', relations: [{ tipo: T }, { tipo: TN }] },
 		{ tipo: SI, parent: S, model: 'component_portal', properties: relationTo(D, { tipo: DI }) },
 		{
 			tipo: SH,
@@ -514,29 +521,83 @@ describe.if(DB_READY)('what a door serves a scoped reader (RDA-132)', () => {
 			runWithRequestLangs({ applicationLang: 'lg-eng', dataLang: 'lg-eng' }, work),
 		);
 
-	test('SEC7-085: a label of a record outside the reader’s projects is the restricted marker', async () => {
+	/** Run `work` while `principal`'s own dd478 list names exactly `ids` of `section`. */
+	const withRecordList = async (
+		principal: Principal,
+		section: string,
+		ids: number[],
+		work: () => Promise<void>,
+	): Promise<void> => {
+		const write = async (list: Record<string, unknown>) => {
+			await sql.unsafe(
+				`UPDATE matrix_users SET misc = (COALESCE(misc, '{}'::jsonb) - 'dd478') || $2::text::jsonb
+				  WHERE section_tipo = 'dd128' AND section_id = $1`,
+				[principal.userId, JSON.stringify(list)],
+			);
+			clearSecurityCaches();
+		};
+		await write({ dd478: [{ id: 1, tipo: section, value: ids }] });
+		try {
+			await work();
+		} finally {
+			await write({});
+		}
+	};
+	/** The same user as a global admin: their dd478 list binds them all the same (RCY-163). */
+	const asAdmin = (principal: Principal): Principal => ({ ...principal, isGlobalAdmin: true });
+
+	test('SEC7-085: a label of a record of another project is shown; one the dd478 list withholds is the restricted marker', async () => {
 		const properties = (await getNode(SP))?.properties;
 		const labels = (principal: Principal) =>
 			as(principal, () =>
 				resolveLocatorLabels(SP, properties, S, LANG, [link(SP, T, 1), link(SP, T, 2)]),
 			);
 		expect(await labels(who.admin)).toEqual(['mine', 'theirs']);
-		const seen = await labels(who.reader);
-		expect(seen).toHaveLength(2);
-		expect(seen).toContain('mine');
-		expect(seen).not.toContain('theirs');
+		// T/2 is of a project the reader does not hold: a link they read shows it
+		expect(await labels(who.reader)).toEqual(['mine', 'theirs']);
+		await withRecordList(who.reader, T, [1], async () => {
+			for (const listed of [who.reader, asAdmin(who.reader)]) {
+				const seen = await labels(listed);
+				expect(seen).toHaveLength(2);
+				expect(seen).toContain('mine');
+				expect(seen).toContain(RESTRICTED);
+				expect(seen).not.toContain('theirs');
+			}
+		});
 	});
 
-	test('SEC7-089: a cell reads no target outside the projects (forward and children)', async () => {
+	test('SEC7-085: a label the link’s config NAMES asks no grant on the target; an implicit one does', async () => {
+		const picks = (tipo: string) => [link(tipo, T, 1), link(tipo, T, 2)];
+		const labels = async (principal: Principal, tipo: string) => {
+			const properties = (await getNode(tipo))?.properties ?? null;
+			return as(principal, () => resolveLocatorLabels(tipo, properties, S, LANG, picks(tipo)));
+		};
+		// the picker holds nothing on T (FLOOR: the situation is what the test says)
+		expect(await getSectionPermissions(who.picker, T)).toBe(0);
+		// SP's own request_config names TN: served at the edit portal's floor
+		expect(await labels(who.picker, SP)).toEqual(['mine', 'theirs']);
+		// SIM has no config of its own: TN is an implicit label, and it asks the grants
+		expect(await labels(who.reader, SIM)).toEqual(['mine', 'theirs']);
+		expect(await labels(who.picker, SIM)).toEqual([]);
+	});
+
+	test('SEC7-089: a cell reads a forward target of another project, never one the dd478 list withholds', async () => {
 		const cell = (principal: Principal, section: string, id: number, tipo: string) =>
 			as(principal, () => resolveCellValue(section, id, tipo, LANG, []));
 		expect(await cell(who.admin, S, 1, SP)).toBe('mine | theirs');
-		// RDA-303: withheld is said (the restricted marker, C6), never read as "nothing recorded"
-		expect(await cell(who.reader, S, 1, SP)).toBe(`mine | ${RESTRICTED}`);
-		// …and a target that no longer exists stays blank
-		expect(await cell(who.reader, S, 3, SP)).toBe(RESTRICTED);
+		expect(await cell(who.reader, S, 1, SP)).toBe('mine | theirs');
+		// …and a target that no longer exists stays blank (S/3 links T/2 and the missing T/9)
+		expect(await cell(who.reader, S, 3, SP)).toBe('theirs');
+		await withRecordList(who.reader, T, [1], async () => {
+			for (const listed of [who.reader, asAdmin(who.reader)]) {
+				// RDA-303: withheld is said (the restricted marker, C6), never read as "nothing recorded"
+				expect(await cell(listed, S, 1, SP)).toBe(`mine | ${RESTRICTED}`);
+				expect(await cell(listed, S, 3, SP)).toBe(RESTRICTED);
+			}
+		});
 		expect(await cell(who.admin, H, 2, HC)).toBe('n3 | n5');
-		// an inverse pointer is complete (T0-9 D6): the withheld child is its section's label and id
+		// an inverse pointer keeps its own ruling (T0-9 D6): complete, and the child of
+		// another project is its section's label and id
 		expect(await cell(who.reader, H, 2, HC)).toBe(`n3 | ${H} 5`);
 	});
 
@@ -552,9 +613,17 @@ describe.if(DB_READY)('what a door serves a scoped reader (RDA-132)', () => {
 			return elements.find((element) => element.type === 'term')?.value;
 		};
 		expect(await node(who.admin, 3)).toBe('theirs');
-		expect(await node(who.reader, 3)).toBe(RESTRICTED);
+		// the name is a record of another project: shown to whoever reads the node
+		expect(await node(who.reader, 3)).toBe('theirs');
 		expect(await node(who.reader, 1)).toBe('mine');
-		// no grant at all on the target section: the same answer, not an unnamed node
+		await withRecordList(who.reader, T, [1], async () => {
+			for (const listed of [who.reader, asAdmin(who.reader)]) {
+				expect(await node(listed, 3)).toBe(RESTRICTED);
+				expect(await node(listed, 1)).toBe('mine');
+			}
+		});
+		// no grant at all on the target section: the marker, not an unnamed node — the
+		// term is the target's own, which the portal's config does not name
 		expect(await node(who.picker, 1)).toBe(RESTRICTED);
 	});
 
@@ -576,6 +645,14 @@ describe.if(DB_READY)('what a door serves a scoped reader (RDA-132)', () => {
 		expect(await storedTargetInScope(who.reader, T, '1')).toBe(true);
 		// control: the readable target is named by both elements
 		expect(await served(who.reader, 12)).toEqual({ term: 'mine', badge: 'mine' });
+		// the badge shows the field its OWN config names (TN): it asks no grant on T, as
+		// the edit portal; the term is T's own, so the picker (nothing on T) gets the marker
+		expect(await served(who.picker, 12)).toEqual({ term: RESTRICTED, badge: 'mine' });
+		// the dd478 list withholds both: the term says so, the badge (a decoration) is left out
+		await withRecordList(who.reader, T, [2], async () => {
+			const { term, badge } = await served(who.reader, 12);
+			expect({ term, badge: badge ?? '' }).toEqual({ term: RESTRICTED, badge: '' });
+		});
 		for (const principal of [who.reader, who.admin]) {
 			for (const id of [10, 11]) {
 				const { term, badge } = await served(principal, id);

@@ -76,7 +76,12 @@ import {
 } from '../relations/element_registry.ts';
 import type { ChildrenWithholding } from '../relations/models/relation_children.ts';
 import { assertNestedEmissionJudged } from '../relations/nested_admission.ts';
-import { emitDataframeItem, expandPortal } from '../relations/relation_core.ts';
+import { ownPickedLinkTargets, pickedLinkTargets } from '../relations/picked_link_targets.ts';
+import {
+	emitDataframeItem,
+	expandPortal,
+	markedUnopenableEntries,
+} from '../relations/relation_core.ts';
 import type { JudgedConfig } from '../relations/request_config/client_config.ts';
 import type {
 	ConsolidatedDdo,
@@ -104,6 +109,7 @@ import {
 } from '../resolve/structure_context.ts';
 import { injectComponentData, makeVirtualRecord } from '../section_record/index.ts';
 import { type NodeConfigStamp, recordConfigStamp } from '../section_record/machine_name_save.ts';
+import { linkSearchReadFloor } from '../security/link_search.ts';
 import {
 	ddoIsAuthorized,
 	getPermissions,
@@ -112,11 +118,11 @@ import {
 	inheritSubdatumPermission,
 	isActorsOwnUserRecord,
 	isFixedDataframeSlot,
-	metadataComponentTipos,
 	type Principal,
 	resolveComponentContextPermission,
 } from '../security/permissions.ts';
-import { filterLocatorsInScope } from '../security/record_scope.ts';
+import { linkPairsOf, RECORD_WIDE_TIPOS } from '../security/read_floor.ts';
+import { filterPickedLocators } from '../security/record_scope.ts';
 import { currentPrincipal } from '../security/request_context.ts';
 import { assertEmissionScoped } from '../security/scope_ledger.ts';
 import { sourceComponentLevel } from '../security/write_door.ts';
@@ -741,20 +747,6 @@ async function scopedRowsReadable(
 	}
 	return true;
 }
-
-/**
- * The section-info tipos EVERY record stores or answers by tipo whatever
- * section owns it (W4b review): the audit pair dd199/dd200 + dd197/dd201
- * (record_metadata.ts) and the inverse-relations info component dd1596. They
- * do not belong to the scoped section, yet a row emits them from its own record
- * — the filter side already denies them on a scoped section
- * (frontier_scope.ts exclusiveFloorVerdict), the column side agrees.
- */
-const RECORD_WIDE_TIPOS: ReadonlySet<string> = new Set([
-	...metadataComponentTipos(),
-	// DEDALO_SECTION_INFO_INVERSE_RELATIONS (resolve/environment.ts).
-	'dd1596',
-]);
 
 /**
  * May a ddo outside the writer component's pairs on `rowSection` pass the
@@ -2598,7 +2590,7 @@ async function readComponentDataUnflagged(
 	// RQO that omits lang resolves the session's active data language.
 	const lang = source.lang ?? currentDataLang();
 	await wiredDataTipoOf(tipo, model);
-	const scratchEntries = await getDataScratchEntries(source, model);
+	const scratchEntries = await getDataScratchEntries(source, model, rqo);
 	const addressed = await getDataAddressOf(source, sectionTipo, sectionId);
 
 	// Time Machine preview override (PHP component_common::get_data data_source
@@ -2655,7 +2647,11 @@ async function readComponentDataUnflagged(
  * its submitter's principal snapshot) means no graft and today's behaviour,
  * never another user's row.
  */
-async function getDataScratchEntries(source: RqoSource, model: string): Promise<unknown[] | null> {
+async function getDataScratchEntries(
+	source: RqoSource,
+	model: string,
+	rqo: Rqo,
+): Promise<unknown[] | null> {
 	const { temporalScratchAddress, readTemporalScratch } = await import(
 		'./record/temporal_store.ts'
 	);
@@ -2669,16 +2665,44 @@ async function getDataScratchEntries(source: RqoSource, model: string): Promise<
 	// resolveRelationEcho applies its own scope filter, admits at a READ grant,
 	// and read_facade exempts temporal sources from the per-record gate.
 	// Grafting them unscoped let a level-1 user inject any locator and have the
-	// standard expansion hand back another tenant's field values. Scope them
-	// with the SAME filter the search-chip door uses — at read time, because a
-	// projects assignment can change after the row was written.
+	// standard expansion hand back another tenant's field values. Judge them
+	// with the SAME rule the search-chip door uses — at read time, because a
+	// grant or a dd478 list can change after the row was written.
+	//
+	// THE RULE (owner ruling 2026-12-30, WC-2026-12-30-link-targets-not-project-scoped):
+	// a pick in one of the component's OWN configured target sections is a value
+	// the link may hold whatever project the record is in — only the reader's
+	// dd478 list withholds it. Any other locator keeps the full record rule. The
+	// targets are the server's (relations/picked_link_targets.ts), never the
+	// request's, and a client show naming a field outside the config lifts nothing.
 	if (entries === null || getColumnNameByModel(model) !== 'relation') return entries;
-	const { filterLocatorsInScope } = await import('../security/record_scope.ts');
-	return filterLocatorsInScope(
-		entries as Record<string, unknown>[],
+	const linkTargets = await scratchLinkTargets(
+		scratchAddress,
+		source,
+		model,
+		rqo,
 		scratchPrincipal,
-		dedaloConfig.usersSectionTipo,
 	);
+	return filterPickedLocators(entries as Record<string, unknown>[], scratchPrincipal, linkTargets);
+}
+
+/** The link targets an unsaved form's picks are free of the projects rule in (relations/picked_link_targets.ts). */
+function scratchLinkTargets(
+	address: { componentTipo: string; sectionTipo: string },
+	source: RqoSource,
+	model: string,
+	rqo: Rqo,
+	principal: Principal,
+): Promise<ReadonlySet<string>> {
+	return ownPickedLinkTargets({
+		tipo: address.componentTipo,
+		sectionTipo: address.sectionTipo,
+		model,
+		mode: source.mode ?? 'edit',
+		lang: source.lang ?? currentDataLang(),
+		clientShow: rqo.show?.ddo_map,
+		principal,
+	});
 }
 
 /** True when the operator has a NON-empty staged value for this read. */
@@ -3447,6 +3471,46 @@ export async function resolveSearchData(rqo: Rqo, principal?: Principal): Promis
 }
 
 /**
+ * THE RECORD RULE of the client-injected locators of a resolve_data / temporal
+ * echo (foundation audit AUTHZ-02, restated by the owner ruling 2026-12-30,
+ * WC-2026-12-30-link-targets-not-project-scoped). A chip is a value PICKED
+ * through this link: in one of the link's CONFIGURED target sections it
+ * resolves whatever project the record is in — the caller's dd478 list is the
+ * one record rule left, and it withholds for an admin too. A locator of any
+ * other section (one the link does not target, the Users section, a private
+ * preset) keeps the full record rule, so an injected locator still cannot read
+ * a record the link does not reach. The targets are the SERVER's
+ * (relations/picked_link_targets.ts), and a client show naming a field outside
+ * the link's own config lifts nothing. Shared with the WC-079 temporal scratch
+ * graft (getDataScratchEntries): the two client-locator doors must not drift.
+ */
+async function judgedPicks(
+	injected: Record<string, unknown>[],
+	principal: Principal | undefined,
+	node: ElementNode,
+): Promise<Record<string, unknown>[]> {
+	if (injected.length === 0) return injected;
+	return filterPickedLocators(injected, principal, await pickedLinkTargets(node, principal));
+}
+
+/**
+ * The picks as the main item's entries, each with its item id. A staged pick of
+ * an unsaved EDIT form says which targets the reader may not open, like a stored
+ * row's edit read (relation_core.ts markedUnopenableEntries); a search chip
+ * (mode 'search') is never marked.
+ */
+function pickedEntries(
+	injected: readonly Record<string, unknown>[],
+	itemIdAt: (index: number) => number,
+	mode: string | undefined,
+): Promise<Record<string, unknown>[]> {
+	return markedUnopenableEntries(
+		injected.map((locator, index) => ({ ...locator, id: itemIdAt(index) })),
+		mode ?? 'search',
+	);
+}
+
+/**
  * resolve_data — items AND nodes (ProducedData).
  *
  * THE NULL ROW. The injected locators are expanded at a row that addresses NO
@@ -3510,18 +3574,8 @@ async function emitSearchData(
 	const echoedLimit =
 		typeof rqo.sqo?.limit === 'number' ? rqo.sqo.limit : dedaloConfig.features.maxRowsPerPage;
 	const echoedOffset = typeof rqo.sqo?.offset === 'number' ? rqo.sqo.offset : 0;
-	// §7.4 per-record projects (tenant) ACL on the client-injected target locators
-	// (foundation audit AUTHZ-02): a non-admin must not resolve the child values of
-	// a record outside their projects filter by injecting its locator as a search
-	// chip. Drop out-of-scope targets; locators with no (section_tipo, section_id)
-	// identity carry nothing to scope and pass through. Global admins are unscoped.
-	// Shared with the WC-079 temporal scratch graft (security/record_scope.ts
-	// filterLocatorsInScope) — the two client-locator doors must not drift, and
-	// they did: the scratch store shipped without this filter and was a live
-	// cross-tenant read until 2026-07-30.
-	if (injected.length > 0) {
-		injected = await filterLocatorsInScope(injected, principal, dedaloConfig.usersSectionTipo);
-	}
+	// (the client-injected locators are JUDGED below — judgedPicks — once the
+	// element's node, and with it the link's configured targets, is resolved.)
 
 	// Canonical echo (WC-2026-08-10-section-id-int-canonical) — REPEALS the PHP
 	// string law this block used to enforce (class.locator.php set_section_id
@@ -3564,6 +3618,7 @@ async function emitSearchData(
 		rqo,
 		principal,
 	});
+	injected = await judgedPicks(injected, principal, node);
 	// Dataframe ddos are NOT per-target children — they pair with the MAIN
 	// item's entries (id_key) and are emitted separately below.
 	const dataframeDdos: GoverningDdo[] = [];
@@ -3618,7 +3673,7 @@ async function emitSearchData(
 	// id-stamped, WITHOUT the paginated_key of the stored-value path.
 	const mainItem = data.find((item) => (item as DataItem).tipo === tipo) as DataItem | undefined;
 	if (mainItem !== undefined) {
-		mainItem.entries = injected.map((locator, index) => ({ ...locator, id: itemIdAt(index) }));
+		mainItem.entries = await pickedEntries(injected, itemIdAt, source.mode);
 		mainItem.pagination = { total: injected.length, limit: echoedLimit, offset: echoedOffset };
 		(mainItem as Record<string, unknown>).row_section_id = undefined;
 	}
@@ -4316,6 +4371,21 @@ export interface SectionRowsEmission {
 	readonly stageOneConfig: readonly RqoRequestConfigItem[] | null;
 }
 
+/**
+ * The edit form's `config_state` stamp (see its call site), EXCEPT on a search
+ * made through a link (a link floor, WC-2026-12-30-link-targets-not-project-scoped):
+ * those rows are a pick list of records the caller may be unable to open, and
+ * the state of an edit form is no column of the link.
+ */
+async function stampFormConfigStates(
+	entries: Parameters<typeof stampEntryConfigStates>[0],
+	principal: Principal | undefined,
+	readFloor: ReadonlySet<string> | undefined,
+): Promise<void> {
+	if (linkPairsOf(readFloor) !== undefined) return;
+	await stampEntryConfigStates(entries, principal);
+}
+
 /** A section read's rows — items AND the element nodes they resolved (ProducedData). */
 export async function readSectionRowsEmission(
 	rqo: Rqo,
@@ -4558,10 +4628,10 @@ export async function readSectionRowsEmission(
 	// search may filter its target section by the components its VERIFIED
 	// source's request_config names, although the profile holds 0 on them (PHP get_subdatum's
 	// floor). From the ontology, re-verified against the principal, never from the payload.
-	const { subdatumReadFloor, withScopedPairs } = await import('../security/read_floor.ts');
 	// A scoped target search (owner decision (h)) may also FILTER by what its
 	// writer component shows / searches on the sections it opened.
-	const readFloor = withScopedPairs(await subdatumReadFloor(principal, source), targetSearchScope);
+	// Through a link it is a LINK floor (security/link_search.ts).
+	const readFloor = await linkSearchReadFloor(principal, rqo, targetSearchScope);
 	const columns = await pageColumnsOf(ddoMap, callerTipo);
 	const rows = await readSource.getRows(sqo, principal, readFloor, undefined, columns);
 
@@ -4631,7 +4701,7 @@ export async function readSectionRowsEmission(
 	// spares the per-entry scope test); gated by outcome (ontology_node_staged_config_native
 	// G6 (S2) TM leg), not by this clause.
 	if (mode === 'edit' && (sqo as { mode?: string }).mode !== 'tm') {
-		await stampEntryConfigStates(envelope.entries, principal);
+		await stampFormConfigStates(envelope.entries, principal, readFloor);
 	}
 
 	// --- subdatum: record-major, ddo-minor (PHP get_subdatum loop order) ----

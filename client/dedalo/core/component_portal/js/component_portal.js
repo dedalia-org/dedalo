@@ -72,6 +72,7 @@
 	import {DATAFRAME_TYPE} from '../../component_common/js/dataframe.js'
 	import {paginator} from '../../paginator/js/paginator.js'
 	import {render_edit_component_portal, can_open_target} from '../../component_portal/js/render_edit_component_portal.js'
+	import {entry_target_openable} from '../../component_portal/js/target_open.js'
 	import {render_list_component_portal} from '../../component_portal/js/render_list_component_portal.js'
 	import {render_search_component_portal} from '../../component_portal/js/render_search_component_portal.js'
 	// the ONE picker module: its channel prefix and its wiring call. Nothing about the
@@ -3415,15 +3416,13 @@ component_portal.prototype.edit_record_handler = async function(options) {
 			}
 			return
 		}
-	// withheld RECORD (RCX-274): its section is readable, but the server sent
-	// its locator existence only (outside the viewer's record scope) — the
-	// same backstop, keyed on the entry's own marker.
-		const entries = Array.isArray(self.data?.entries) ? self.data.entries : []
-		const withheld = entries.some(el => el?.existence_only===true
-			&& el.section_tipo===section_tipo && String(el.section_id)===String(section_id))
-		if (withheld) {
+	// the ROW's own marker (target_open.js): the section is readable, but the
+	// server sent this record's locator existence only (RCX-274), or marked it
+	// `target_openable:false` (the link shows it, this user may not open it) —
+	// the same backstop, keyed on the served entry.
+		if (!entry_target_openable(self.data?.entries, section_tipo, section_id)) {
 			if(SHOW_DEBUG===true) {
-				console.warn(')) edit_record_handler: target record withheld:', section_tipo, section_id);
+				console.warn(')) edit_record_handler: target record not openable:', section_tipo, section_id);
 			}
 			return
 		}

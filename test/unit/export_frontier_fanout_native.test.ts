@@ -15,6 +15,14 @@
  * So a record outside the caller's projects, two links away, exported its
  * value while the SAME record, reached by a declared path, refused the export.
  *
+ * ADDENDUM 2026-12-30 (owner ruling, WC-2026-12-30-link-targets-not-project-scoped):
+ * a record reached through a link the caller holds is exported whatever project
+ * it is in, for the fields that link shows. The DISPLAYED cases below hold by
+ * that rule first (the display carve-out second); the select with no children
+ * flipped to scoped == admin. Still REFUSED: the parents chain, the dedalo_raw
+ * media walk, the iri title frame. The link matrix itself (shown / unshown
+ * field, two hops, dd478, Users, presets): export_link_reach_native.
+ *
  * ADDENDUM 2026-11-09 (owner decision D4, WC-2026-11-09-export-relation-display):
  * a record the PLAIN column DISPLAYS (the host read embeds it) is no longer a
  * record-key crossing — the depth 0/1/2 and frame-target cases below now pin
@@ -691,25 +699,42 @@ describe.if(DB_READY)('the export frontier covers the fan-out (T0-1 / S02)', () 
 	 * of its crossing (mutation-verified); the no-children crossing sits behind
 	 * the leaf-target and per-locator crossings, so its case pins the BEHAVIOUR
 	 * (lawful OK, hidden refused by the column), not that one line.
+	 *
+	 * FLIPPED 2026-12-30 (owner ruling, WC-2026-12-30-link-targets-not-project-scoped)
+	 * for the SELECT: its target is reached through a link the caller holds, so the
+	 * project it sits in no longer refuses the column — the scoped export is the
+	 * admin's (a select with no children emits no atom for either). The iri title
+	 * frame is no such link: it keeps the full law (the cell cannot name one).
 	 */
-	const OTHER_BRANCHES: { name: string; leaf: string; key: string; column: string }[] = [
+	const OTHER_BRANCHES: {
+		name: string;
+		leaf: string;
+		key: string;
+		column: string;
+		throughLink: boolean;
+	}[] = [
 		{
 			name: 'a relation with NO children (label = target term)',
 			leaf: SEL,
 			key: 'b',
 			column: 'zz fan select',
+			throughLink: true,
 		},
 		{
 			name: 'a component_iri title (dd560 frame target)',
 			leaf: IRI,
 			key: 'e',
 			column: 'zz fan iri',
+			throughLink: false,
 		},
 	];
 	for (const branch of OTHER_BRANCHES) {
 		describe(`the cell branch for ${branch.name} crosses the same frontier`, () => {
 			for (const shape of ['value', 'fanout'] as const) {
-				test(`${shape}: LAWFUL in scope; hidden → scoped THROWS by the column, admin exports`, async () => {
+				const outcome = branch.throughLink
+					? 'the scoped export equals the admin’s (a link target is not project-scoped)'
+					: 'scoped THROWS by the column, admin exports';
+				test(`${shape}: LAWFUL in scope; hidden → ${outcome}`, async () => {
 					await resetChain();
 					const lawful = await exportAnswer(identity.scoped, shape, false, branch.leaf);
 					expect(lawful.startsWith('OK:'), lawful).toBe(true);
@@ -717,7 +742,11 @@ describe.if(DB_READY)('the export frontier covers the fan-out (T0-1 / S02)', () 
 					const admin = await exportAnswer(identity.admin, shape, false, branch.leaf);
 					expect(admin.startsWith('OK:'), admin).toBe(true);
 					const scoped = await exportAnswer(identity.scoped, shape, false, branch.leaf);
-					expect(scoped).toBe(`REFUSED:${REFUSAL}:${JSON.stringify({ column: branch.column })}`);
+					expect(scoped).toBe(
+						branch.throughLink
+							? admin
+							: `REFUSED:${REFUSAL}:${JSON.stringify({ column: branch.column })}`,
+					);
 				});
 			}
 		});

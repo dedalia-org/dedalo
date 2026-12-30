@@ -39,7 +39,7 @@ import { buildDataItem } from '../../resolve/component_data.ts';
 import { datalistLabelLang, getEditDatalist, getRelationListValue } from '../datalist.ts';
 import type { ElementNode, EmitScope } from '../element_registry.ts';
 import type { RelationEmitContext, RelationModelResolver } from '../registry.ts';
-import { emitDataframeItem, mainItemPairId } from '../relation_core.ts';
+import { emitDataframeItem, mainItemPairId, markedUnopenableEntries } from '../relation_core.ts';
 
 /** Relation models whose LIST value is label strings (relation_common get_list_value). */
 export const SELECT_FAMILY_MODELS: ReadonlySet<string> = new Set([
@@ -172,10 +172,27 @@ async function buildOptionsItem(
 		context.row.section_id,
 		context.ddoMode,
 		'lg-nolan',
-		storedLocators,
+		await storedEntries(context, storedLocators),
 	);
 	item.datalist = datalist;
 	return item;
+}
+
+/**
+ * The stored locators as the item's entries. A component_select's edit view
+ * offers a pen that opens the SELECTED record: the stored locator says when this
+ * reader may not open it (`target_openable: false`, relation_core
+ * markedUnopenableEntries — WC-2026-12-30-link-targets-not-project-scoped), so
+ * the pen is never offered for an open the server would refuse. On the STORED
+ * value, never on the datalist: the option list is cached and shared, a verdict
+ * is one reader's. The other option models open the target LIST, not a record.
+ */
+async function storedEntries(
+	context: RelationEmitContext,
+	storedLocators: StoredLocator[],
+): Promise<unknown[]> {
+	if (context.model !== 'component_select') return storedLocators;
+	return markedUnopenableEntries(storedLocators, context.ddoMode, context.emission);
 }
 
 /**

@@ -102,6 +102,9 @@ with one row per section (a section is a kind of record: *Oral History*, *Image*
   profile and projects already allow.
 - **Row with numbers** → the user sees **only** those records of that section, and nothing
   else in it.
+- The numbers also apply inside other records: a portal or a drop-down that points at that
+  section shows, finds and offers only those records. A stored link to another record is
+  kept, without its data.
 - **Row marked in red** → the text is not a list of record numbers. It was not saved, and the
   list saved before still applies. Correct it, or empty the row.
 

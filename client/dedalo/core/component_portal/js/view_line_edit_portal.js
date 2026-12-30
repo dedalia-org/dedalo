@@ -88,6 +88,7 @@
 		render_target_existence
 	} from './render_edit_component_portal.js'
 	import {bind_row_drag, can_reorder, can_drag_out} from './drag_and_drop.js'
+	import {target_row_openable} from './target_open.js'
 
 
 
@@ -405,7 +406,8 @@ const rebuild_columns_map = async function(self) {
 * @param {Object} options.caller - The `component_portal` instance (`self`).
 * @param {string} options.section_id - The section_id of the linked target record.
 * @param {string} options.section_tipo - The section_tipo of the linked target record.
-* @param {Object} [options.locator] - The row locator (`existence_only` = a withheld record: no opener).
+* @param {Object} [options.locator] - The row locator (`existence_only` = a withheld record,
+*   `target_openable:false` = a record this user may not open: no opener for either).
 * @returns {DocumentFragment} Fragment containing the button_edit and, conditionally,
 *   the ontology-tree button.
 */
@@ -422,8 +424,11 @@ view_line_edit_portal.render_column_id = function(options) {
 	// the user cannot read: the record window's read would be refused and so
 	// would the portal's refresh on return. The ontology tree button below is
 	// not a record opener and keeps its own rule.
-		// a withheld RECORD (its locator's existence_only marker, RCX-274): no opener
-		const open_allowed = can_open_target(self, section_tipo) && options.locator?.existence_only!==true
+		// a withheld RECORD (its locator's existence_only marker, RCX-274): no opener.
+		// Nor for a row the server marked `target_openable:false` (target_open.js):
+		// its data is shown, the record itself is not this user's to open.
+		const open_allowed = can_open_target(self, section_tipo)
+			&& target_row_openable(self, section_tipo, section_id, options.locator)
 
 	// edit icon title, also the icon-only button's accessible name (axe button-name)
 		const pen_title = SHOW_DEBUG

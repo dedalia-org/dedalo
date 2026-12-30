@@ -37,6 +37,10 @@ import {
 import { buildDdInfoChain, ddInfoMemoOf, servesRecord } from '../resolve/dd_info.ts';
 import { isTimeMachineRead } from '../section/list_definitions/tm_scope_context.ts';
 import { loadRecordCached } from '../section/record_loader.ts';
+import { recordAllowList } from '../security/filter_records.ts';
+import type { Principal } from '../security/permissions.ts';
+import { scopeRecords } from '../security/record_scope.ts';
+import { currentPrincipal as requestPrincipal } from '../security/request_context.ts';
 import { assertEmissionScoped } from '../security/scope_ledger.ts';
 import {
 	depthBoundNotice,
@@ -54,6 +58,7 @@ import {
 	type ViewOrder,
 } from './order_locators.ts';
 import type { EmitDdoFn } from './registry.ts';
+import { serverShowsChild } from './server_shown_child.ts';
 
 /** List-cell locator page size (PHP portal list mode paginates the cell to 1). */
 export const PORTAL_LIST_LIMIT = 1;
@@ -504,6 +509,142 @@ export async function currentRecordWithholding(): Promise<RecordWithholding | un
 }
 
 /**
+ * THE dd478 LIMIT OF A LINK (owner ruling 2026-12-30,
+ * WC-2026-12-30-link-targets-not-project-scoped): the CURRENT reader's own record
+ * list (security/filter_records.ts recordAllowList) withholds a linked record
+ * everywhere a link is read — a portal page, a nested portal, a frame — for a
+ * global admin too. Projects never do: a link the reader may read shows its
+ * targets whatever project they are in.
+ *
+ * Undefined for an internal read (no principal) and for a reader with no list —
+ * the normal case, which then pays one cached lookup and no per-row work. The
+ * list is one cached read per user (never a statement per locator): the verdict
+ * of a page is computed in memory.
+ *
+ * A locator in a section the list names is withheld unless its id is one of the
+ * listed records — whether or not such a record exists, so the answer is no
+ * existence oracle.
+ */
+async function currentListWithholding(): Promise<RecordWithholding | undefined> {
+	const principal = requestPrincipal();
+	if (principal === undefined) return undefined;
+	const list = await recordAllowList(principal);
+	if (list.unrestricted) return undefined;
+	return async (locators) => {
+		const withheld = new Set<string>();
+		for (const locator of locators) {
+			const sectionTipo = String(locator.section_tipo);
+			const sectionId = canonicalizeStoredSectionId(locator.section_id);
+			if (list.admits(sectionTipo, Number(sectionId))) continue;
+			withheld.add(existenceRecordKey(sectionTipo, sectionId));
+		}
+		return withheld;
+	};
+}
+
+/** Both withholdings as one (either may be absent): a record either withholds is withheld. */
+function eitherWithholding(
+	first: RecordWithholding | undefined,
+	second: RecordWithholding | undefined,
+): RecordWithholding | undefined {
+	if (first === undefined) return second;
+	if (second === undefined) return first;
+	return async (locators) => new Set([...(await first(locators)), ...(await second(locators))]);
+}
+
+/**
+ * THE OPEN MARKER (WC-2026-12-30-link-targets-not-project-scoped) — the wire
+ * field `target_openable: false` on a served locator of an EDIT read: this
+ * reader sees the row (a link shows its targets whatever project they are in)
+ * but may not OPEN the linked record, so the client offers no pencil for it.
+ * Absent on every other entry; never `true`.
+ *
+ * Judged with the full record scope (security/record_scope.ts scopeRecords:
+ * section grant + projects + record ACL + the reader's dd478 list — an admin is
+ * answered by it too, bound by their own list alone), the page at once, and
+ * each record ONCE PER EMISSION when the caller hands its emission in
+ * (openVerdicts): the frames of a hundred main rows point at the same few
+ * records, and they are asked about once. Not judged for:
+ *  - an internal read (no reader);
+ *  - a row that is existence only (its content is withheld: no opener anyway);
+ *  - a target that is no record of ours (a section without a table, a remote id):
+ *    the client's own engine rule decides those.
+ *
+ * READ-ONLY STATE, never data: the save door strips it (relations/save.ts
+ * CLIENT_ONLY_LOCATOR_KEYS) however the client returns the entry.
+ */
+export async function markedUnopenableEntries<T extends Record<string, unknown>>(
+	entries: readonly T[],
+	mode: string,
+	emission?: EmissionContext,
+): Promise<Record<string, unknown>[]> {
+	if (mode !== 'edit' || entries.length === 0) return [...entries];
+	const principal = requestPrincipal();
+	if (principal === undefined) return [...entries];
+	const keys = await openableKeysOf(entries);
+	const verdicts = openVerdicts(emission);
+	await judgeUnknownTargets(principal, keys, verdicts);
+	return entries.map((entry, index) =>
+		verdicts.get(keys[index] ?? '') === false ? { ...entry, target_openable: false } : entry,
+	);
+}
+
+/** The emission scratch slot of the open verdicts (EmissionContext.scratch). */
+const OPEN_VERDICTS = Symbol('relation_core.open_verdicts');
+
+/** One emission's open verdicts, by existenceRecordKey (one reader per emission); a fresh book without one. */
+function openVerdicts(emission: EmissionContext | undefined): Map<string, boolean> {
+	const held = emission?.scratch.get(OPEN_VERDICTS) as Map<string, boolean> | undefined;
+	if (held !== undefined) return held;
+	const book = new Map<string, boolean>();
+	emission?.scratch.set(OPEN_VERDICTS, book);
+	return book;
+}
+
+/** Each entry's record key, or null where nothing is judged (openableAddressOf). */
+async function openableKeysOf(
+	entries: readonly Record<string, unknown>[],
+): Promise<(string | null)[]> {
+	const keys: (string | null)[] = [];
+	for (const entry of entries) {
+		const address = await openableAddressOf(entry);
+		keys.push(
+			address === null ? null : existenceRecordKey(address.section_tipo, address.section_id),
+		);
+	}
+	return keys;
+}
+
+/** Asks the record scope about the keys the book does not hold yet — one probe, none when all are known. */
+async function judgeUnknownTargets(
+	principal: Principal,
+	keys: readonly (string | null)[],
+	verdicts: Map<string, boolean>,
+): Promise<void> {
+	const unknown = [...new Set(keys)].filter(
+		(key): key is string => key !== null && !verdicts.has(key),
+	);
+	if (unknown.length === 0) return;
+	const addresses = unknown.map((key) => {
+		const slash = key.indexOf('/');
+		return { key, section_tipo: key.slice(0, slash), section_id: Number(key.slice(slash + 1)) };
+	});
+	const openable = new Set((await scopeRecords(principal, addresses)).map((hit) => hit.key));
+	for (const key of unknown) verdicts.set(key, openable.has(key));
+}
+
+/** The local record an entry's opener would open, or null: existence only, or no record of ours. */
+async function openableAddressOf(
+	entry: Record<string, unknown>,
+): Promise<{ section_tipo: string; section_id: number } | null> {
+	if (entry.existence_only === true || typeof entry.section_tipo !== 'string') return null;
+	const sectionId = canonicalizeStoredSectionId(entry.section_id);
+	if (!isSectionId(sectionId)) return null;
+	if ((await findRecordTable(entry.section_tipo)) === null) return null;
+	return { section_tipo: entry.section_tipo, section_id: sectionId as number };
+}
+
+/**
  * The emitted page and the records of it the viewer's scope withholds
  * (RCX-274 class). Without a view order only the PAGE is scoped — one scope
  * probe per page, never per child set (RCY-151). Under a client view order the
@@ -614,12 +755,39 @@ function paginateLocators(
 }
 
 /**
- * Portal subdatum expansion (PHP component_portal_json.php + get_subdatum):
- * emit the portal's own item (paginated locator slice + pagination stamp),
- * then expand each paginated locator's target record through the child ddos.
- * Child items are stamped row_section_id = locator.section_id and
- * parent_tipo = the portal tipo (class.common.php :2792-2799).
+ * A frame's page as it is emitted. A frame's target is a record like any
+ * link's: the reader's dd478 list withholds it (existence only, never
+ * expanded), and an edit read says which targets the reader may not open.
  */
+async function judgedFramePage<T extends Record<string, unknown>>(
+	page: readonly T[],
+	frameMode: string,
+	emission: EmissionContext,
+): Promise<{ entries: Record<string, unknown>[]; expandable: readonly T[] }> {
+	const withheld = (await (await currentListWithholding())?.([...page])) ?? NONE_WITHHELD;
+	// A frame IS a portal on the client (component_dataframe = component_portal):
+	// its edit views draw the same pencil, so its rows carry the open marker too.
+	const marked = markedExistenceEntries(page, withheld);
+	const entries = await markedUnopenableEntries(marked, frameMode, emission);
+	const expandable = page.filter(
+		(entry) => !withheld.has(existenceRecordKey(String(entry.section_tipo), entry.section_id)),
+	);
+	return { entries, expandable };
+}
+
+/**
+ * What withholds a linked record of a portal page: the reader's dd478 list — in
+ * EVERY portal, a hard limit, admins included (currentListWithholding) — beside
+ * the record scope an inverse engine hands in. A withheld locator STAYS in the
+ * entries, marked existence only: dropping it would let the next save remove
+ * the link.
+ */
+async function portalWithholding(
+	options: ExpandPortalOptions,
+): Promise<RecordWithholding | undefined> {
+	return eitherWithholding(options.withheldRecords, await currentListWithholding());
+}
+
 /** Bind an item to its node when the caller resolved one (first bind wins). */
 function bindToNode(
 	emission: EmissionContext,
@@ -629,6 +797,13 @@ function bindToNode(
 	if (node !== undefined) emission.nodes.bindItem(item, node);
 }
 
+/**
+ * Portal subdatum expansion (PHP component_portal_json.php + get_subdatum):
+ * emit the portal's own item (paginated locator slice + pagination stamp),
+ * then expand each paginated locator's target record through the child ddos.
+ * Child items are stamped row_section_id = locator.section_id and
+ * parent_tipo = the portal tipo (class.common.php :2792-2799).
+ */
 export async function expandPortal(
 	record: MatrixRecord,
 	portalDdo: GoverningDdo,
@@ -701,13 +876,8 @@ export async function expandPortal(
 	// record-scope boundary applied to what is ranked and paged, scopedPortalPage).
 	// The get_data pagination rqo pages with sqo.offset (paginated_key: paginateLocators).
 	const pageOffset = options.offset ?? 0;
-	const scoped = await scopedPortalPage(
-		locators,
-		viewOrder,
-		pageOffset,
-		limit,
-		options.withheldRecords,
-	);
+	const withhold = await portalWithholding(options);
+	const scoped = await scopedPortalPage(locators, viewOrder, pageOffset, limit, withhold);
 	const page = scoped.page;
 	const pageOptions: ExpandPortalOptions =
 		scoped.withheld.size > 0 ? { ...options, existenceOnlyRecords: scoped.withheld } : options;
@@ -722,7 +892,7 @@ export async function expandPortal(
 		row.section_id,
 		portalMode,
 		'lg-nolan', // relation components are not translatable
-		markedExistenceEntries(page, pageOptions.existenceOnlyRecords),
+		await portalItemEntries(page, pageOptions, portalMode, emission),
 	);
 	portalItem.pagination = { total: locators.length, limit, offset: pageOffset };
 	portalItem.parent_tipo = callerTipo;
@@ -755,6 +925,7 @@ export async function expandPortal(
 		storedModel,
 		childrenLang: options.childrenLang ?? portalLang,
 		depth: options.depth ?? 0,
+		page,
 	};
 	// Expand each paginated locator through the child ddos (record-major).
 	for (const locator of page) {
@@ -779,6 +950,64 @@ interface PortalExpansion {
 	childrenLang: string;
 	/** This portal's nesting depth (`options.depth ?? 0`). */
 	depth: number;
+	/** The emitted page (the locators the children are expanded at). */
+	page: readonly Record<string, unknown>[];
+	/** The page's records outside the reader's record scope (pageOutOfScope — asked at most once). */
+	outOfScope?: Promise<ReadonlySet<string>>;
+}
+
+/**
+ * The records of an expansion's page that are OUTSIDE the reader's whole record
+ * scope (projects + record list), as existenceRecordKey keys. ONE scope probe per
+ * expansion, and only when a child the client alone named is met
+ * (clientOnlyChildWithheld) — a read of the server's own map never asks.
+ */
+function pageOutOfScope(expansion: PortalExpansion): Promise<ReadonlySet<string>> {
+	expansion.outOfScope ??= recordsOutOfScope(expansion.page);
+	return expansion.outOfScope;
+}
+
+/** The local records of `page` the current reader's record scope does not admit (none without a reader). */
+async function recordsOutOfScope(
+	page: readonly Record<string, unknown>[],
+): Promise<ReadonlySet<string>> {
+	const principal = requestPrincipal();
+	if (principal === undefined) return new Set();
+	const judged: { section_tipo: string; section_id: number }[] = [];
+	for (const locator of page) {
+		const address = await openableAddressOf(locator);
+		if (address !== null) judged.push(address);
+	}
+	if (judged.length === 0) return new Set();
+	// The child's own grant was judged by the nested-emission door: the RECORD
+	// legs alone are asked here (the section leg is the door's, admittedSections).
+	const admittedSections = new Set(judged.map((address) => address.section_tipo));
+	const inScope = await scopeRecords(principal, judged, { admittedSections });
+	const keyOf = (address: { section_tipo: string; section_id: number }) =>
+		existenceRecordKey(address.section_tipo, address.section_id);
+	const admitted = new Set(inScope.map(keyOf));
+	return new Set(judged.map(keyOf).filter((key) => !admitted.has(key)));
+}
+
+/**
+ * Is this child withheld at this target because ONLY THE CLIENT named it
+ * (relations/server_shown_child.ts)? A link shows what its server-side
+ * configuration names for any record it links; a field the request added is
+ * served only for a record inside the reader's whole record scope.
+ */
+async function clientOnlyChildWithheld(
+	expansion: PortalExpansion,
+	parentNode: ElementNode,
+	childDdo: GoverningDdo,
+	targetRow: { section_tipo: string; section_id: number },
+): Promise<boolean> {
+	if (parentNode.childOrigin !== 'client') return false;
+	const { emission } = expansion;
+	if (await serverShowsChild(emission, parentNode, childDdo.tipo, targetRow.section_tipo)) {
+		return false;
+	}
+	const outside = await pageOutOfScope(expansion);
+	return outside.has(existenceRecordKey(targetRow.section_tipo, targetRow.section_id));
 }
 
 /** A resolved portal target: its record, and whether that record is a placeholder (no stored row). */
@@ -873,6 +1102,24 @@ export function markedExistenceEntries(
 			? { ...locator, existence_only: true }
 			: locator,
 	);
+}
+
+/**
+ * A portal item's entries: the page with its withheld records marked existence
+ * only, and — on a FORWARD link's edit read — the rows the reader may not open
+ * marked too (markedUnopenableEntries). An inverse engine's page is already
+ * record-scoped (`withheldRecords`): every row it keeps whole is one the reader
+ * may open, so nothing is asked again.
+ */
+async function portalItemEntries(
+	page: readonly Record<string, unknown>[],
+	options: ExpandPortalOptions,
+	portalMode: string,
+	emission: EmissionContext,
+): Promise<Record<string, unknown>[]> {
+	const entries = markedExistenceEntries(page, options.existenceOnlyRecords);
+	if (options.withheldRecords !== undefined) return entries;
+	return markedUnopenableEntries(entries, portalMode, emission);
 }
 
 /** The locator is an existence-only entry: its section (D9) or its record (RCX-274) is withheld. */
@@ -1103,6 +1350,28 @@ export function mainItemPairId(locator: { id?: unknown; section_id?: unknown }):
 	return (locator.id as number | string | undefined) ?? (locator.section_id as number | string);
 }
 
+/**
+ * THE NESTED-EMISSION DOOR (relations/nested_admission.ts, RCY-005/007/009) for
+ * one portal child: it is judged at the section its value is READ from — a
+ * frame at the MAIN record's, every other child at the locator target's — never
+ * at a section a builder judged it on. And a field ONLY THE CLIENT named is not
+ * the link's to show for a record outside the reader's projects
+ * (clientOnlyChildWithheld; a frame is the MAIN record's: not judged).
+ */
+async function portalChildAdmitted(
+	expansion: PortalExpansion,
+	childScope: EmitScope,
+	childDdo: GoverningDdo,
+	targetRow: { section_tipo: string; section_id: number },
+	isFrame: boolean,
+): Promise<boolean> {
+	const { emission, row } = expansion;
+	const { parentNode } = childScope;
+	const readFrom = isFrame ? row.section_tipo : targetRow.section_tipo;
+	if (!(await admitNestedChild(emission, parentNode, childDdo, readFrom))) return false;
+	return isFrame || !(await clientOnlyChildWithheld(expansion, parentNode, childDdo, targetRow));
+}
+
 /** Emits ONE child ddo at a locator's target: a dataframe pairs with the MAIN record, every other model resolves at the target record. */
 async function emitPortalChild(
 	expansion: PortalExpansion,
@@ -1126,17 +1395,13 @@ async function emitPortalChild(
 		return;
 	}
 	const { emission, portalDdo, portalMode, row, callerTipo, childrenLang, depth } = expansion;
-	// THE NESTED-EMISSION DOOR (relations/nested_admission.ts, RCY-005/007/009):
-	// the child is judged at the section its value is READ from — a frame at the
-	// MAIN record's, every other child at the locator target's — never at a
-	// section a builder judged it on.
-	const readFrom = childModel === 'component_dataframe' ? row.section_tipo : targetSectionTipo;
-	if (!(await admitNestedChild(emission, childScope.parentNode, childDdo, readFrom))) return;
+	const isFrame = childModel === 'component_dataframe';
+	if (!(await portalChildAdmitted(expansion, childScope, childDdo, targetRow, isFrame))) return;
 	// component_dataframe ddos pair with the MAIN record (never the
 	// locator target): route to the frame emitter (PHP get_subdatum's
 	// dataframe branch — section_id = the caller's record, id_key = the
 	// locator's item id).
-	if (childModel === 'component_dataframe') {
+	if (isFrame) {
 		await emitDataframeItem(
 			childDdo,
 			expansion.record,
@@ -1558,7 +1823,7 @@ export async function emitDataframeItem(
 		...entry,
 		paginated_key: index,
 	}));
-
+	const frames = await judgedFramePage(page, frameModeIn, emission);
 	const item = buildDataItem(
 		frameDdo.tipo,
 		// Frame ddos are caller-scoped: a single declared section (never a
@@ -1568,7 +1833,7 @@ export async function emitDataframeItem(
 		row.section_id,
 		frameModeIn,
 		'lg-nolan',
-		page, // [] when empty — the frame item ALWAYS emits
+		frames.entries, // [] when empty — the frame item ALWAYS emits
 	);
 	item.pagination = { total: matched.length, limit: frameLimit, offset: 0 };
 	item.from_component_tipo = mainComponentTipo;
@@ -1592,7 +1857,7 @@ export async function emitDataframeItem(
 		return;
 	}
 	// Frame children at each paired target (frame config modes AS DECLARED).
-	for (const entry of page) {
+	for (const entry of frames.expandable) {
 		const targetSection = entry.section_tipo;
 		const targetId = entry.section_id;
 		if (typeof targetSection !== 'string' || targetId === undefined) continue;

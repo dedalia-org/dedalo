@@ -18,6 +18,7 @@ import {
 import { countIndexationRows } from '../../../section/indexation_grid.ts';
 import { withTimeMachineReadScope } from '../../../section/list_definitions/time_machine_list.ts';
 import { gateTimeMachineRead } from '../../../section/read_facade.ts';
+import { linkSearchReadFloor } from '../../../security/link_search.ts';
 import type { Principal } from '../../../security/permissions.ts';
 import { rowScopeFor } from '../../../security/record_scope.ts';
 import { type ActionHandler, requirePrincipal } from '../../handler_context.ts';
@@ -57,13 +58,11 @@ async function countGatedRows(
 	const { pickReadSource } = await import('../../../section/read_source.ts');
 	const sqo = sanitizeClientSqo(structuredClone(clientSqo) as Record<string, unknown>);
 	const readSource = await pickReadSource((clientSqo as { mode?: string }).mode);
-	// The same subdatum read floor the rows read applies (SEC-1): a count
-	// that refused what the page served would paginate a different set.
-	const { subdatumReadFloor, withScopedPairs } = await import('../../../security/read_floor.ts');
-	const readFloor = withScopedPairs(
-		await subdatumReadFloor(principal, rqo.source),
-		targetSearchScope,
-	);
+	// The same read floor the rows read applies (SEC-1), from the same function
+	// and the same rqo: a count that refused what the page served would paginate
+	// a different set, and a link search is counted over the rows it lists
+	// (security/link_search.ts, WC-2026-12-30-link-targets-not-project-scoped).
+	const readFloor = await linkSearchReadFloor(principal, rqo, targetSearchScope);
 	const total = await readSource.count(sqo, principal, readFloor);
 	return { status: 200, body: ok({ total }, { requestId: context.requestId }) };
 }

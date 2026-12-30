@@ -19,9 +19,12 @@
  *  2. built in either order with no cache clear in between, each stays right
  *     (the record dimension is in the cache key);
  *  3. the edit READ door, the save echo and the direct build agree for OA;
- *  4. the LIST value marks a stored record outside OA's list with the opaque
- *     `restricted` label (C6: never a silent disappearance), and the edit
- *     datalist is completed with the matching opaque entry;
+ *  4. a stored record outside OA's list is never a silent disappearance (C6): the
+ *     LIST value shows its real label and the edit datalist is completed with the
+ *     option itself — the filter keeps it out of the OFFER, not out of sight
+ *     (owner ruling 2026-12-30, WC-2026-12-30-link-targets-not-project-scoped);
+ *     only a record the reader's own dd478 list withholds is the opaque
+ *     `restricted` label;
  *  5. the multi-hop `search_section_id` shape (Biographical milestone): owner → person →
  *     the person's linked targets, by section_id;
  *  6. a non-admin with NO grant on the filter component still gets [R1] (the
@@ -50,9 +53,11 @@ import {
 	type DatalistOwner,
 	getDatalist as getComponentDatalist,
 	getEchoDatalist,
+	getRelationListValue,
 } from '../../src/core/relations/datalist.ts';
 import { currentApplicationLang } from '../../src/core/resolve/request_lang.ts';
 import { readComponentData } from '../../src/core/section/read.ts';
+import { clearUserFilterRecordsCache } from '../../src/core/security/filter_records.ts';
 import { type Principal, resolvePrincipal } from '../../src/core/security/permissions.ts';
 import { runWithRequestContext } from '../../src/core/security/request_context.ts';
 import { createSession, getSession } from '../../src/core/security/session_store.ts';
@@ -411,18 +416,19 @@ describe('fixed_filter source component_data — the record narrows the list', (
 		const edit = await read(RECORD_SELECT, OA, 'edit');
 		const editList = edit?.datalist as DatalistItem[];
 		// OA's list is [R1]; its stored R2 pick is outside it and its row exists
-		// → the opaque restricted entry completes the edit list (C6), never a
-		// silent disappearance that the next save would turn into a removal.
-		expect(ids(editList.filter((item) => item.restricted !== true))).toEqual([R1]);
-		expect(editList.filter((item) => item.restricted === true)).toEqual([
-			{
-				value: { section_tipo: TARGET, section_id: R2 },
-				label: RESTRICTED,
-				section_id: R2,
-				hide: [],
-				restricted: true,
-			},
-		]);
+		// → the edit list is completed with it (C6), never a silent disappearance
+		// that the next save would turn into a removal. The record's FILTER keeps it
+		// out of the offer, nobody's record list withholds it: it is the option
+		// itself, real label, after the offered ones — not the `restricted` marker
+		// (owner ruling 2026-12-30, WC-2026-12-30-link-targets-not-project-scoped).
+		expect(editList.filter((item) => item.restricted === true)).toEqual([]);
+		expect(editList.map((item) => item.section_id)).toEqual([R1, R2]);
+		expect(editList[1]).toEqual({
+			value: { section_tipo: TARGET, section_id: R2 },
+			label: 'Entry two',
+			section_id: R2,
+			hide: [],
+		});
 		const properties = (await getNode(RECORD_SELECT))?.properties ?? null;
 		const stored = [locator(TARGET, R1, RECORD_SELECT, 1), locator(TARGET, R2, RECORD_SELECT, 2)];
 		const echo = await getEchoDatalist(
@@ -471,10 +477,47 @@ describe('fixed_filter source component_data — the record narrows the list', (
 		expect(ids(echoed?.datalist as DatalistItem[])).toEqual([R2]);
 	});
 
-	test('the list value marks a stored pick outside the record list as restricted, not blank', async () => {
+	test('the list value shows a stored pick outside the record list with its real label, not blank', async () => {
 		clearDatalistCache();
 		const list = await read(RECORD_SELECT, OA, 'list');
-		expect(list?.entries).toEqual(['Entry one', RESTRICTED]);
+		expect(list?.entries).toEqual(['Entry one', 'Entry two']);
+	});
+
+	test('a stored pick outside the record list that the reader’s dd478 list withholds is the restricted marker', async () => {
+		const reader: Principal = {
+			userId: ACL_NON_ADMIN_USER_ID,
+			isGlobalAdmin: false,
+			isDeveloper: false,
+		};
+		const setRecordList = async (list: Record<string, unknown>) => {
+			await sql.unsafe(
+				`UPDATE matrix_users SET misc = (COALESCE(misc, '{}'::jsonb) - 'dd478') || $2::text::jsonb
+				  WHERE section_tipo = 'dd128' AND section_id = $1`,
+				[reader.userId, JSON.stringify(list)],
+			);
+			clearUserFilterRecordsCache();
+			clearDatalistCache();
+		};
+		const properties = (await getNode(RECORD_SELECT))?.properties ?? null;
+		const stored = [locator(TARGET, R1, RECORD_SELECT, 1), locator(TARGET, R2, RECORD_SELECT, 2)];
+		const listValue = (principal: Principal) =>
+			runWithRequestContext(
+				{ principal, session: null, requestId: 'datalist_record_filter', clientIp: '' },
+				() => getRelationListValue(RECORD_SELECT, properties, owner(OA), LANG, stored),
+			);
+		// CONTROL: with no record list the reader sees the real label
+		await setRecordList({});
+		expect(await listValue(reader)).toEqual(['Entry one', 'Entry two']);
+		await setRecordList({ dd478: [{ id: 1, tipo: TARGET, value: [R1, R3] }] });
+		try {
+			expect(await listValue(reader)).toEqual(['Entry one', RESTRICTED]);
+			expect(await listValue({ ...reader, isGlobalAdmin: true })).toEqual([
+				'Entry one',
+				RESTRICTED,
+			]);
+		} finally {
+			await setRecordList({});
+		}
 	});
 
 	test('multi-hop search_section_id (Biographical milestone shape): the person’s linked entries only', async () => {

@@ -1387,11 +1387,17 @@ describe.if(DB_READY)('the one record-scope rule (W2)', () => {
 				]);
 			});
 
-			test(`deep hop record key: a plain value declaring ${label} never reaches the hidden SECTION_B/2`, async () => {
-				// the '!!' aggregate's restriction would mask a widened hop — a plain
-				// value pins the hop's own ON restriction (B/2 is out of project)
+			test(`deep hop through the link: a plain value declaring ${label} reaches SECTION_B/2 as RELATED_B shows it`, async () => {
+				// REVERSED by the owner ruling of 2026-12-30
+				// (WC-2026-12-30-link-targets-not-project-scoped): RELATED_B SHOWS
+				// EDITABLE_B, so a search through it matches the shown field of a target
+				// of another project — the same for every declared spelling. The '!!'
+				// twin above still pins that the AGGREGATE counts the caller's records
+				// only; a field the link does not show, and dd478, are pinned on a hop
+				// in link_search_native / search_path_acl_native.
 				expect(await idsForLeaf(deepLeafB(SHARED_B, declared), persona)).toEqual([
 					POINTER_B_ACROSS_ID,
+					POINTER_B_HIDDEN_ID,
 				]);
 				expect(await idsForLeaf(deepLeafB(SHARED_B, declared), ROOT)).toEqual([
 					POINTER_B_ACROSS_ID,

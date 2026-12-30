@@ -65,8 +65,6 @@
 		"src/core/section_record/pending_task_store.ts": 1,
 		"src/core/security/added_relation_locators.ts": 2,
 		"src/core/security/host_component_read.ts": 1,
-		"src/core/security/read_floor.ts": 1,
-		"src/core/security/writer_chain_scope.ts": 1,
 		"src/core/test_data/seed.ts": 1,
 		"src/core/test_data/suite_login.ts": 1,
 		"src/core/test_data/test_tld_materialize.ts": 1,
@@ -90,8 +88,8 @@
 		"tools/tool_export/server/spool_reader.ts": 1
 	},
 	"summary": {
-		"files": 86,
-		"total": 151,
+		"files": 84,
+		"total": 149,
 		"zero_tier": {
 			"src/core/section/read.ts": 1
 		}
@@ -203,8 +201,6 @@
 		"src/core/section_record/pending_task_store.ts": ["85ce06d0a9c3"],
 		"src/core/security/added_relation_locators.ts": ["337f09818022", "604759ca685b"],
 		"src/core/security/host_component_read.ts": ["c471061aa6b1"],
-		"src/core/security/read_floor.ts": ["33504db389ad"],
-		"src/core/security/writer_chain_scope.ts": ["c94817ecb56f"],
 		"src/core/test_data/seed.ts": ["ee9e1f76ccf2"],
 		"src/core/test_data/suite_login.ts": ["9c9f98299854"],
 		"src/core/test_data/test_tld_materialize.ts": ["67d9726db1aa"],

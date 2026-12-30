@@ -46,6 +46,7 @@ import { chargeRequestBudget } from '../api/request_budget.ts';
 import { findRecordTable } from '../ontology/resolver.ts';
 import { requestTargetSections } from '../relations/request_config/target_memo.ts';
 import { noteFrontierRefusal, type SqlFrontierScope } from '../security/frontier_scope.ts';
+import { linkPairsOf } from '../security/read_floor.ts';
 import { type HopFloor, searchComponentReadable } from './component_key.ts';
 import { assertValidTipo } from './identifier_gate.ts';
 
@@ -132,7 +133,41 @@ async function readablePredicate(
 		table: step.stepTable,
 		alias: step.alias,
 		component: step.stepComponent,
+		linkShown: await linkShowsStep(scope, step, section),
 	});
+}
+
+/**
+ * Is the field this hop reads at `section` one a LINK shows there (owner ruling
+ * 2026-12-30, WC-2026-12-30-link-targets-not-project-scoped)? A search through a
+ * link follows the link's rule for the fields the link shows: such a hop is not
+ * limited by the caller's projects. Shown means named by the link the whole
+ * search runs through (security/read_floor.ts linkPairsOf: what its picker
+ * displays or offers to search by), or in the `show` slot of the component the
+ * hop goes through, read on a basis that raises its children
+ * (component_key.ts HopFloor.shows).
+ *
+ * NOT what that component only searches by, hides, filters or orders by: the
+ * caller is never shown those, so a hop into one keeps the projects rule — a
+ * filter value there must not tell hit from miss for a record of another
+ * project.
+ *
+ * A field the caller reads only by their own grant is NOT shown by the link:
+ * projects still bind that hop, or the hop would answer questions about fields
+ * of records the link hides. Asked only where projects bind at all (the floor
+ * costs a config build). The dd478 list, the Users rule and a preset's owner
+ * are not lifted by this (sql_assembler.ts recordPredicate).
+ */
+async function linkShowsStep(
+	scope: SqlFrontierScope,
+	step: HopScopeStep,
+	section: string,
+): Promise<boolean> {
+	if (step.stepComponent === undefined || scope.projectsBind === undefined) return false;
+	if (!(await scope.projectsBind({ sectionTipo: section, table: step.stepTable }))) return false;
+	const pair = `${section}_${step.stepComponent}`;
+	if (linkPairsOf(scope.readFloor)?.has(pair) === true) return true;
+	return step.hopFloor === undefined ? false : step.hopFloor.shows(pair);
 }
 
 /** What {@link hopCandidateSections} reads of a hop step. */
