@@ -934,6 +934,11 @@
 			"skipped": 0,
 			"assertions": 33
 		},
+		"test/unit/client_portal_target_open.test.ts": {
+			"tests": 13,
+			"skipped": 0,
+			"assertions": 41
+		},
 		"test/unit/client_prototype_contract_tripwire.test.ts": {
 			"tests": 3,
 			"skipped": 0,
@@ -2614,6 +2619,11 @@
 			"skipped": 0,
 			"assertions": 61
 		},
+		"test/unit/export_link_reach_native.test.ts": {
+			"tests": 39,
+			"skipped": 0,
+			"assertions": 635
+		},
 		"test/unit/export_multi_target_family_native.test.ts": {
 			"tests": 9,
 			"skipped": 0,
@@ -3278,6 +3288,11 @@
 			"tests": 11,
 			"skipped": 5,
 			"assertions": 6
+		},
+		"test/unit/identify_vocabulary_reach_native.test.ts": {
+			"tests": 4,
+			"skipped": 0,
+			"assertions": 9
 		},
 		"test/unit/image_registries_docs_tripwire.test.ts": {
 			"tests": 12,
@@ -4193,6 +4208,26 @@
 			"tests": 10,
 			"skipped": 0,
 			"assertions": 16
+		},
+		"test/unit/link_lift_slots_native.test.ts": {
+			"tests": 61,
+			"skipped": 0,
+			"assertions": 274
+		},
+		"test/unit/link_search_native.test.ts": {
+			"tests": 54,
+			"skipped": 0,
+			"assertions": 216
+		},
+		"test/unit/link_targets_acceptance_native.test.ts": {
+			"tests": 53,
+			"skipped": 0,
+			"assertions": 406
+		},
+		"test/unit/link_targets_limits_native.test.ts": {
+			"tests": 52,
+			"skipped": 0,
+			"assertions": 313
 		},
 		"test/unit/lint_scope_local_only_untracked_tripwire.test.ts": {
 			"tests": 3,
@@ -5983,6 +6018,11 @@
 			"tests": 42,
 			"skipped": 0,
 			"assertions": 110
+		},
+		"test/unit/portal_link_targets_native.test.ts": {
+			"tests": 34,
+			"skipped": 0,
+			"assertions": 234
 		},
 		"test/unit/portal_list_cell_pagination_native.test.ts": {
 			"tests": 11,
@@ -9703,6 +9743,11 @@
 			"tests": 21,
 			"skipped": 0,
 			"assertions": 82
+		},
+		"test/unit/tree_picker_link_reach_native.test.ts": {
+			"tests": 16,
+			"skipped": 0,
+			"assertions": 95
 		},
 		"test/unit/tree_search_term_read_path_native.test.ts": {
 			"tests": 4,
