@@ -102,7 +102,6 @@
 		"src/core/install/host/host_executor.ts": 8,
 		"src/core/install/host/production/account_facts.ts": 1,
 		"src/core/install/host/production/engine_delegate.ts": 1,
-		"src/core/install/host/production/first_boot.ts": 1,
 		"src/core/install/host/production/instance_record.ts": 1,
 		"src/core/install/host/production/instances.ts": 1,
 		"src/core/install/host/production/public_probe.ts": 1,
@@ -325,8 +324,8 @@
 		"src/write_process_boot.ts": 2
 	},
 	"summary": {
-		"files": 321,
-		"total": 882,
+		"files": 320,
+		"total": 881,
 		"zero_tier": {
 			"src/core/api/": 0,
 			"src/core/security/": 0,
@@ -590,7 +589,6 @@
 		],
 		"src/core/install/host/production/account_facts.ts": ["0dde457ac55b"],
 		"src/core/install/host/production/engine_delegate.ts": ["ac48cddd4edb"],
-		"src/core/install/host/production/first_boot.ts": ["28f231212054"],
 		"src/core/install/host/production/instance_record.ts": ["166d64402e48"],
 		"src/core/install/host/production/instances.ts": ["30c015975c06"],
 		"src/core/install/host/production/public_probe.ts": ["65a8d235473a"],

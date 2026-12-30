@@ -29,12 +29,10 @@
 		"src/core/install/dev_trust.ts": 1,
 		"src/core/install/front_end.ts": 1,
 		"src/core/install/host/fs.ts": 1,
-		"src/core/install/host/production/engine_delegate.ts": 2,
-		"src/core/install/host/production/first_boot.ts": 1,
+		"src/core/install/host/production/engine_delegate.ts": 1,
 		"src/core/install/host/production/release_provenance.ts": 1,
 		"src/core/install/host/registry.ts": 1,
 		"src/core/install/host/runner.ts": 2,
-		"src/core/install/host/stack/engine_delegate.ts": 1,
 		"src/core/install/host/systemd/shipped_digests.ts": 1,
 		"src/core/install/install_plan.ts": 1,
 		"src/core/install/install_probe_client.ts": 2,
@@ -102,8 +100,8 @@
 		"tools/tool_upload/server/staged_json.ts": 1
 	},
 	"summary": {
-		"files": 98,
-		"total": 132
+		"files": 96,
+		"total": 129
 	},
 	"fingerprints": {
 		"src/ai/agent/loop.ts": ["af87924edb16"],
@@ -137,12 +135,10 @@
 		"src/core/install/dev_trust.ts": ["cabe0a191f54"],
 		"src/core/install/front_end.ts": ["54bcfb0cd288"],
 		"src/core/install/host/fs.ts": ["a06fcaa0dd9f"],
-		"src/core/install/host/production/engine_delegate.ts": ["c061631ec550", "caf04dbdd6b4"],
-		"src/core/install/host/production/first_boot.ts": ["4f1b20ffb934"],
+		"src/core/install/host/production/engine_delegate.ts": ["c061631ec550"],
 		"src/core/install/host/production/release_provenance.ts": ["085da4039d36"],
 		"src/core/install/host/registry.ts": ["0ca84c93aab4"],
 		"src/core/install/host/runner.ts": ["9128f0a372b4", "f35c15fbbf03"],
-		"src/core/install/host/stack/engine_delegate.ts": ["e5e68f4690c1"],
 		"src/core/install/host/systemd/shipped_digests.ts": ["e4926e87f4c1"],
 		"src/core/install/install_plan.ts": ["a2b7e3838574"],
 		"src/core/install/install_probe_client.ts": ["5cedfef0d07c", "f2599d068056"],

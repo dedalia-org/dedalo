@@ -19,7 +19,16 @@ import { existingProject } from '../../existing_project.ts';
 import type { ExecCommand, HostCtx, HostPlanCtx, HostStepDefinition } from '../contract.ts';
 import { executeCommands } from '../execute.ts';
 import { hostRefuse } from '../refuse.ts';
-import { exec, probeAnswer, probeText, ran, resetFailed, systemctl, verdictOf } from './common.ts';
+import {
+	exec,
+	isObject,
+	probeAnswer,
+	probeText,
+	ran,
+	resetFailed,
+	systemctl,
+	verdictOf,
+} from './common.ts';
 import { ENGINE_DOMAIN, selinuxApplies } from './selinux.ts';
 import { serverUnit } from './units.ts';
 
@@ -66,13 +75,8 @@ export function bootStatusProbe(ctx: HostPlanCtx): ExecCommand {
 
 /** The pending migrations (null: the census did not answer). */
 async function pendingMigrations(ctx: HostCtx): Promise<string[] | null> {
-	const text = await probeAnswer(ctx, bootStatusProbe(ctx));
-	try {
-		const answer = JSON.parse(text ?? '') as { pending?: string[] };
-		return Array.isArray(answer.pending) ? answer.pending : null;
-	} catch {
-		return null;
-	}
+	const answer = await probeAnswer(ctx, bootStatusProbe(ctx));
+	return isObject(answer) && Array.isArray(answer.pending) ? answer.pending.map(String) : null;
 }
 
 async function healthy(ctx: HostCtx): Promise<boolean> {

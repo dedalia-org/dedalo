@@ -60,7 +60,7 @@ import {
 	stageBackup,
 } from '../project_files.ts';
 import { hostRefuse } from '../refuse.ts';
-import { confirmFlags, exec, probeAnswer, ran } from './common.ts';
+import { confirmFlags, exec, isObject, probeAnswer, ran } from './common.ts';
 
 const stagedPath = (ctx: HostPlanCtx): string => `${ctx.paths.privateDir}/${STAGED_BACKUP}`;
 
@@ -182,14 +182,26 @@ export async function engineStatus(ctx: HostCtx): Promise<EngineStatus | null> {
 	return statusIn(await probeAnswer(ctx, command));
 }
 
-/** The record in a child's answer (null: it gave none that can be read). */
-export function statusIn(answer: string | null): EngineStatus | null {
-	try {
-		return JSON.parse(answer ?? 'null') as EngineStatus | null;
-	} catch {
-		// swallow:probe an answer that is no JSON says nothing: null, which knownStatus judges
-		return null;
-	}
+/** The live process a status names, or null. */
+function runningIn(value: unknown): EngineStatus['running'] {
+	if (!isObject(value) || typeof value.pid !== 'number') return null;
+	return { pid: value.pid, started_at: String(value.started_at) };
+}
+
+const OUTCOMES = ['in_progress', 'complete', 'aborted'] as const;
+
+/** The record in a child's answer (null: none that can be read — it always says `exists`). */
+export function statusIn(answer: unknown): EngineStatus | null {
+	if (!isObject(answer) || typeof answer.exists !== 'boolean') return null;
+	const { needs } = answer;
+	return {
+		exists: answer.exists,
+		outcome: OUTCOMES.find((outcome) => outcome === answer.outcome) ?? null,
+		failed_step: typeof answer.failed_step === 'string' ? answer.failed_step : null,
+		...(Array.isArray(needs) ? { needs: needs.map(String) } : {}),
+		running: runningIn(answer.running),
+		restored: answer.restored === true,
+	};
 }
 
 /**
