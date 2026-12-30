@@ -656,6 +656,7 @@ function stackCtx(raw: Record<string, unknown>, responses: RecordedResponse[]) {
 		state: newInstallState(plan.plan, emptyPreflight()),
 		created: emptyHostCreated(),
 		secrets: {},
+		projectFiles: null,
 		runner,
 		fs: hostFs(SCRATCH),
 		io: { log: () => {}, warn: () => {} },

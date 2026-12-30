@@ -458,7 +458,7 @@ The run generates no secret for you to keep: the stored user passwords carry the
 
 ```shell
 $RU /usr/bin/env HOME="$DIR" "/opt/dedalo/bun/$PIN/bun" run --cwd "$DIR/dedalo" "$DIR/dedalo/scripts/install.ts" --status --json
-# {"exists":true,"outcome":"complete","failed_step":null,"needs":[],"running":null}
+# {"exists":true,"outcome":"complete","failed_step":null,"needs":[],"running":null,"restored":false}
 ```
 
 If it fails, fix the cause and run the same command with `--resume`. A database it filled is undone with `--abort --confirm-database dedalo_<i>`, which resets it to empty and refuses a completed install.
@@ -1496,7 +1496,7 @@ The instance is now the same as one the installer built, so everything after the
 
 ## A migrated v6 host {#a-migrated-v6-host}
 
-A v6 installation [migrated to v7](migrating_from_v6.md) is never an installer instance: the installer only installs into an empty database, and the migration restores a full one. Build its host with this page, with three differences:
+A v6 installation [migrated to v7](migrating_from_v6.md) can be installed with the installer, as an [existing project](migrating_from_v6.md#61-do-not-run-the-installer). To build its host by hand instead, use this page with three differences:
 
 - **[`host_identity`](#manual-host_identity).** On an in-place upgrade, the v6 service user and its home already exist. Use that account as it is, and give it a group of its own ([Phase E › Give the adopted user its own group](migrating_from_v6.md#82-give-the-adopted-user-its-own-group)). Choose an install folder that it owns.
 - **[`host_engine`](#manual-host_engine)** is not run. The migration restores the database into the empty one from [`host_database`](#manual-host_database), and its Phase C writes `.env`. Phase D verifies the result.

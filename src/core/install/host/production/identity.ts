@@ -40,6 +40,7 @@
  */
 
 import { dirname, isAbsolute } from 'node:path';
+import { mediaInPlace } from '../../existing_project.ts';
 import { sameOrInside } from '../../install_validation.ts';
 import type {
 	ExecCommand,
@@ -128,11 +129,13 @@ export function between(base: string, path: string): string[] {
 }
 
 /**
- * MEDIA_PATH and its missing parents. Inside a tree the service user controls, all are the
+ * MEDIA_PATH and its missing parents. None for an existing project: its media is in place,
+ * never made, re-moded, recorded or removed. Inside a tree the service user controls, all are the
  * user's. Elsewhere an existing parent is SHARED (a volume's mount point, a home): used as
  * it is, judged by the verdict; the missing ones are made by whoever the verdict says.
  */
 function mediaDirs(ctx: HostPlanCtx): DirSpec[] {
+	if (mediaInPlace(ctx.answers)) return [];
 	const { media, instanceDir, srv } = ctx.paths;
 	const base = [instanceDir, srv].find((dir) => below(media, dir));
 	if (base !== undefined) {

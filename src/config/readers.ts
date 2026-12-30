@@ -439,7 +439,7 @@ export function readMediaAccessMode(
 	// exactly the installs this default exists for. Legacy `false` (and its empty value,
 	// which is absence) falls through to the fail-closed default; an install that really
 	// wants open media says so on the v7 key (`DEDALO_MEDIA_ACCESS_MODE=false`). The v6
-	// config migration warns about it (scripts/lib/v6_config_migration.ts), and the
+	// config migration warns about it (src/config/v6_config_migration.ts), and the
 	// media_control widget names the ignored key (core/media/protection.ts).
 	const legacy = read('DEDALO_PROTECT_MEDIA_FILES')?.trim();
 	if (legacy === 'true' && (mode === undefined || mode === '')) return 'private';

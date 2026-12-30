@@ -62,6 +62,9 @@
  *   DEDALO_INSTALL_ROOT_PASSWORD='...' [DEDALO_INSTALL_DB_PASSWORD='...'] \
  *   bun run scripts/install.ts --db-name dedalo_x --db-user u --entity myentity \
  *       [--route production|docker|trial|developer] [--instance <name>] \
+ *       [--project existing --project-source backup|database --project-backup <file> \
+ *          --project-config none|v7_env|v6_config --project-config-path <path> \
+ *          --reset-root-password] \
  *       [--answers answers.json] [--write-answers out.json] \
  *       [--db-host localhost] [--db-port 5432] [--db-socket ...] \
  *       [--entity-label ...] [--information ...] [--info-key ...] \
@@ -86,8 +89,9 @@
  * SECRETS (never in an answers file, never in the plan/state files, never
  * printed — the run mints none to show: RCY-184), highest
  * precedence first: `--secrets-stdin` (one JSON object {db_password,
- * mysql_password, smtp_pass, root_password}); the environment variables
- * DEDALO_INSTALL_DB_PASSWORD / _MYSQL_PASSWORD / _SMTP_PASSWORD / _ROOT_PASSWORD
+ * mysql_password, smtp_pass, root_password, v6_information, v6_info_key}); the
+ * environment variables DEDALO_INSTALL_DB_PASSWORD / _MYSQL_PASSWORD /
+ * _SMTP_PASSWORD / _ROOT_PASSWORD / _V6_INFORMATION / _V6_INFO_KEY
  * (removed from this process's environment once read); the legacy argv flags
  * --db-password / --mysql-password / --smtp-password / --root-password, which
  * still work but warn (visible to other users in `ps`). On a TERMINAL, without
@@ -173,6 +177,7 @@ import {
 	seedProcessEnv,
 	unsetProcessEnv,
 } from '../src/config/env.ts';
+import { configCarried, rootPasswordIsCurrent } from '../src/core/install/existing_project.ts';
 import {
 	type FrontEndChoice,
 	type FrontEndResult,
@@ -186,6 +191,7 @@ import {
 } from '../src/core/install/front_end.ts';
 import { CORE_HIERARCHIES, hierarchyChoiceView } from '../src/core/install/hierarchy_meta.ts';
 import {
+	ABORT_BOOT_ENV,
 	ANSWERS_FILE_SCHEMA,
 	answersFromAnswersFile,
 	answersFromCliArgs,
@@ -214,6 +220,13 @@ import {
 	vendoredOntologyCatalog,
 } from '../src/core/install/ontology_choice.ts';
 import { readPriorEnv } from '../src/core/install/prior_env.ts';
+import {
+	bootSettings,
+	credentialsIn,
+	type ProjectConfig,
+	type ProjectConfigFiles,
+	projectConfigOf,
+} from '../src/core/install/project_config.ts';
 import type { InstallPrompter } from '../src/core/install/prompter_contract.ts';
 import type { RunAnnouncement, RunReporter } from '../src/core/install/run_events.ts';
 import {
@@ -230,7 +243,7 @@ import {
 	secretsFromEnv,
 } from '../src/core/install/run_files.ts';
 import { NOTICE_TEXT } from '../src/core/install/screen_text.ts';
-import { ABORT_AND_START_AGAIN } from '../src/core/install/step_loop.ts';
+import { startAgainAdvice } from '../src/core/install/step_loop.ts';
 import { plainReporter as plainRunReporter } from '../src/core/install/ui_plain/reporter.ts';
 
 /** Removes the resolved catalog's scratch files (an extracted --ontology-source archive). */
@@ -262,6 +275,8 @@ interface StatusAnswer {
 	needs: string[];
 	/** A live process holding this record's install lock (C3-29: a resume never races it). */
 	running: { pid: number; started_at: string } | null;
+	/** The existing project's backup is in the database already (the host parent's copy may go). */
+	restored: boolean;
 }
 
 /** The saved record, read config-free (the run files and the config-free step table). */
@@ -279,6 +294,7 @@ async function statusAnswer(): Promise<StatusAnswer> {
 		failed_step: failed?.[0] ?? null,
 		needs: plan === null ? [] : secretsNeeded(plan, state),
 		running: holder === null ? null : { pid: holder.pid, started_at: holder.started_at },
+		restored: stepDone(state, 'restore_project_database'),
 	};
 }
 
@@ -304,6 +320,7 @@ async function hostStatusAnswer(given: InstallAnswers): Promise<StatusAnswer> {
 		failed_step: failed?.[0] ?? null,
 		needs: record === null || state === null ? [] : secretsNeeded(record.plan, state),
 		running: holder === null ? null : { pid: holder.pid, started_at: holder.started_at },
+		restored: stepDone(state, 'restore_project_database'),
 	};
 }
 
@@ -411,6 +428,8 @@ const SECRET_ENV: Readonly<Record<SecretKey, string>> = {
 	mysql_password: 'DEDALO_INSTALL_MYSQL_PASSWORD',
 	smtp_pass: 'DEDALO_INSTALL_SMTP_PASSWORD',
 	root_password: 'DEDALO_INSTALL_ROOT_PASSWORD',
+	v6_information: 'DEDALO_INSTALL_V6_INFORMATION',
+	v6_info_key: 'DEDALO_INSTALL_V6_INFO_KEY',
 };
 
 /** One JSON object from stdin (`what` names the flag in the refusal), or fail. */
@@ -450,6 +469,7 @@ async function stdinInput(): Promise<{
 	secrets: Secrets;
 	answers: Record<string, unknown> | null;
 	unserved: boolean;
+	projectConfig: ProjectConfigFiles | null;
 }> {
 	if (invocation.requestStdin) {
 		const request = await stdinObject('--request-stdin');
@@ -461,13 +481,18 @@ async function stdinInput(): Promise<{
 			answers: (request.answers ?? {}) as Record<string, unknown>,
 			// The host parent's attestation on an --abort: the instance never served (C3-11).
 			unserved: request.unserved === true,
+			// Its text, never its path: the child may not read the operator's folder.
+			projectConfig: (request.project_config ?? null) as ProjectConfigFiles | null,
 		};
 	}
-	if (!invocation.secretsStdin) return { secrets: {}, answers: null, unserved: false };
+	if (!invocation.secretsStdin) {
+		return { secrets: {}, answers: null, unserved: false, projectConfig: null };
+	}
 	return {
 		secrets: secretsOf('--secrets-stdin', await stdinObject('--secrets-stdin')),
 		answers: null,
 		unserved: false,
+		projectConfig: null,
 	};
 }
 
@@ -567,9 +592,35 @@ function withSecrets(raw: Record<string, unknown>, given: Secrets): Record<strin
 		...(given.db_password === undefined ? {} : { db_password: given.db_password }),
 		...(given.mysql_password === undefined ? {} : { mysql_password: given.mysql_password }),
 		...(given.smtp_pass === undefined ? {} : { smtp_pass: given.smtp_pass }),
+		...(given.v6_information === undefined ? {} : { v6_information: given.v6_information }),
+		...(given.v6_info_key === undefined ? {} : { v6_info_key: given.v6_info_key }),
 	};
 }
 let raw = withSecrets(plainRaw, secrets);
+
+/** An existing project's own settings for `answersRaw`: read now, or handed over by the host parent. */
+function projectConfigFor(answersRaw: Record<string, unknown>): ProjectConfig | undefined {
+	return projectConfigOf(normalizeInstallAnswers(answersRaw).answers, stdinPart.projectConfig);
+}
+
+/** The steps that read the project's settings: later ones find them in the .env. */
+const SETTINGS_STEPS = ['persist_config', 'migrate_tool_config', 'migrate_passwords'] as const;
+
+/** The same for a saved plan, while a step still needs them; an --abort needs none it cannot read. */
+function savedProjectConfig(
+	savedRaw: Record<string, unknown>,
+	planFile: PlanFile,
+	state: ReturnType<typeof readStateFile>,
+	abort: boolean,
+): ProjectConfig | undefined {
+	const pending = SETTINGS_STEPS.some(
+		(step) => planFile.steps.includes(step) && !stepDone(state, step),
+	);
+	const config = pending ? projectConfigFor(savedRaw) : undefined;
+	if (config === undefined || config.problems.length === 0) return config;
+	if (!abort) fail(`${config.problems.join('; ')} — put them back, then --resume`);
+	return undefined;
+}
 
 // ── listings ─────────────────────────────────────────────────────────────────
 
@@ -698,8 +749,8 @@ if (invocation.listLangs) listLangs();
  * server, so a later --resume can see an orphan of a killed run still working
  * (db_restore.ts inspectTargetDatabase) — and tell this run's own apart.
  */
-function bootEnvironment(plan: InstallPlan): void {
-	seedProcessEnv({ ...cliBootEnv(plan), PGAPPNAME: `dedalo_install:${process.pid}` });
+function bootEnvironment(plan: InstallPlan, missing: Readonly<Record<string, string>> = {}): void {
+	seedProcessEnv({ ...missing, ...cliBootEnv(plan), PGAPPNAME: `dedalo_install:${process.pid}` });
 }
 
 /** The plan's notes, warnings and suggestions, as a reporter announces them. */
@@ -889,6 +940,7 @@ async function hostFreshInstall(
 	const resolved = await hostCatalog(raw);
 	const plan = buildInstallPlan(raw, {
 		priorEnv: {},
+		projectConfig: projectConfigFor(raw),
 		ontologyCatalog: resolved.catalog,
 		rootPassword: secrets.root_password,
 		requireRootPassword: true,
@@ -981,6 +1033,8 @@ const SECRET_PROMPT: Readonly<Record<SecretKey, string>> = {
 	mysql_password: 'MariaDB (publication) password',
 	smtp_pass: 'SMTP password',
 	root_password: 'Root password',
+	v6_information: 'v6 DEDALO_INFORMATION',
+	v6_info_key: 'v6 DEDALO_INFO_KEY',
 };
 
 /** The plain prompter a headless run asks a missing secret on, or null (no terminal sink). */
@@ -997,7 +1051,8 @@ async function headlessPrompter(): Promise<InstallPrompter | null> {
 /**
  * Ask the missing `keys` on the terminal (the root password held to the policy,
  * rule by rule; hidden, and twice unless `confirm` is false — a resume asks a
- * password the install already set, once) — on the interactive session's
+ * password the install already set, once; `current`: an existing project's own
+ * password, asked once and not held to the policy) — on the interactive session's
  * prompter when there is one (the full-screen UI asks a resume's secrets
  * itself). Nothing is asked when the run may not prompt.
  */
@@ -1006,6 +1061,7 @@ async function promptSecrets(
 	into: Secrets,
 	given?: InstallPrompter,
 	confirm = true,
+	current = false,
 ): Promise<void> {
 	const missing = keys.filter((key) => (into[key] ?? '') === '');
 	if (missing.length === 0 || !canPromptSecrets()) return;
@@ -1028,8 +1084,8 @@ async function promptSecrets(
 				required: true,
 				errors: [],
 			},
-			key === 'root_password' ? passwordFeedback : undefined,
-			{ confirm },
+			key === 'root_password' && !current ? passwordFeedback : undefined,
+			{ confirm: confirm && !current },
 		);
 		if (isNav(answer)) fail('stopped at the password prompt — nothing was written');
 		into[key] = answer;
@@ -1077,14 +1133,22 @@ async function freshInstall(interactive?: InteractiveRun): Promise<never> {
 	if (interactive === undefined && !invocation.planOnly) {
 		// A refused flag combination (or any parse error) is refused BEFORE the first prompt.
 		if (parseErrors.length > 0) fail(parseErrors.join('; '));
-		await promptSecrets(['root_password'], secrets);
+		const { answers } = normalizeInstallAnswers(raw);
+		await promptSecrets(
+			['root_password'],
+			secrets,
+			undefined,
+			true,
+			rootPasswordIsCurrent(answers),
+		);
 	}
 	// A HOST route (phase 4): its own config-free path — never the engine environment here.
 	if (hostPlanned(normalizeInstallAnswers(raw).answers) && !invocation.planOnly) {
 		return hostFreshInstall(reporter, interactive);
 	}
 	// The answers alone (no catalog yet): enough for the boot environment.
-	const preliminary = buildInstallPlan(raw, { priorEnv });
+	const projectConfig = projectConfigFor(raw);
+	const preliminary = buildInstallPlan(raw, { priorEnv, projectConfig });
 	const answerErrors = [...parseErrors, ...normalizeInstallAnswers(raw).errors];
 	// Seed the environment BEFORE anything imports config (see the header) — the
 	// catalog resolver below is the first thing that does.
@@ -1094,6 +1158,7 @@ async function freshInstall(interactive?: InteractiveRun): Promise<never> {
 	const resolvedCatalog = await resolveCatalogOf(raw, priorEnv);
 	const plan = buildInstallPlan(raw, {
 		priorEnv,
+		projectConfig,
 		ontologyCatalog: resolvedCatalog.catalog,
 		// --plan checks a supplied password; a run requires one.
 		rootPassword: secrets.root_password,
@@ -1147,6 +1212,8 @@ async function freshInstall(interactive?: InteractiveRun): Promise<never> {
 			planFile,
 			plan,
 			secrets,
+			projectConfig,
+			entity: plan.answers.entity,
 			ontologyCatalog: resolvedCatalog.catalog,
 		},
 		reporter,
@@ -1164,12 +1231,18 @@ function stepDone(state: ReturnType<typeof readStateFile>, step: string): boolea
  * persist_config is done — the db/mysql/smtp ones the install's own .env holds
  * (a supplied database password that differs from it is refused).
  */
-function resumeSecrets(planFile: PlanFile, state: ReturnType<typeof readStateFile>): Secrets {
+function resumeSecrets(
+	planFile: PlanFile,
+	state: ReturnType<typeof readStateFile>,
+	abort: boolean,
+): Secrets {
 	if (!stepDone(state, 'persist_config')) return secrets;
 	const env = readInstallEnv();
+	// An --abort cut short after it had removed the .env: it goes on with what it is given.
+	if (env === null && abort) return secrets;
 	if (env === null)
 		fail(
-			`persist_config is recorded done but the install .env is missing — put it back (the resume reads the secrets it holds), then --resume; ${ABORT_AND_START_AGAIN}`,
+			`persist_config is recorded done but the install .env is missing — put it back (the resume reads the secrets it holds), then --resume; ${startAgainAdvice(planFile.answers)}`,
 		);
 	const written = secretsFromEnv(env);
 	const given = secrets.db_password;
@@ -1183,6 +1256,9 @@ function resumeSecrets(planFile: PlanFile, state: ReturnType<typeof readStateFil
 	return {
 		...written,
 		...(secrets.root_password === undefined ? {} : { root_password: secrets.root_password }),
+		// Never in the .env: carried from this run's own input.
+		...(secrets.v6_information === undefined ? {} : { v6_information: secrets.v6_information }),
+		...(secrets.v6_info_key === undefined ? {} : { v6_info_key: secrets.v6_info_key }),
 	};
 }
 
@@ -1194,6 +1270,34 @@ interface ContinueRequest {
 	/** The interactive session's prompter (a resume's missing secrets are asked on it). */
 	prompter?: InstallPrompter;
 	reporter: RunReporter;
+}
+
+/**
+ * A carried project's entity and languages: once written, the .env of THIS install says
+ * them (the engine's own .env is another file when DEDALO_INSTALL_PRIVATE_DIR is set).
+ * `noSettings`: an --abort without the project's settings — when no .env has them either,
+ * nothing says them any more, and an --abort needs neither.
+ */
+function carriedSettings(
+	written: Record<string, string> | null,
+	noSettings: boolean,
+): Readonly<Record<string, string>> {
+	if (written !== null) return bootSettings(written);
+	return noSettings ? ABORT_BOOT_ENV : {};
+}
+
+/** Boot from the saved plan; what the .env this install wrote holds and no line may show. */
+function bootSaved(
+	saved: InstallPlan,
+	noSettings: boolean,
+): { entity: string; credentials: string[] } {
+	const written = readInstallEnv();
+	const carried = configCarried(saved.answers);
+	bootEnvironment(saved, carried ? carriedSettings(written, noSettings) : {});
+	return {
+		entity: written?.ENTITY ?? saved.answers.entity,
+		credentials: credentialsIn(written ?? {}),
+	};
 }
 
 /** `--resume` / `--abort` (or the interactive Resume screen): the SAVED plan is the authority. */
@@ -1215,7 +1319,7 @@ async function continueInstall(request: ContinueRequest): Promise<never> {
 			'no install record to continue (no install.plan.json / install.state.json in the private dir)',
 		);
 	}
-	const runSecrets = resumeSecrets(planFile, state);
+	const runSecrets = resumeSecrets(planFile, state, abort);
 	// The config-free step table (importing the executor here would freeze
 	// config BEFORE bootEnvironment seeds the install's database).
 	const { secretsNeeded, abortNeedsDatabasePassword } = await import(
@@ -1234,7 +1338,9 @@ async function continueInstall(request: ContinueRequest): Promise<never> {
 	// The boot environment from the SAVED answers (+ the secrets).
 	const savedRaw = withSecrets({ ...planFile.answers }, runSecrets);
 	const prior = await readPriorEnv();
-	bootEnvironment(buildInstallPlan(savedRaw, { priorEnv: prior }));
+	const projectConfig = savedProjectConfig(savedRaw, planFile, state, abort);
+	const saved = buildInstallPlan(savedRaw, { priorEnv: prior, projectConfig });
+	const guarded = bootSaved(saved, abort && projectConfig === undefined);
 	// Answers on the command line must be the saved ones (compared in the executor).
 	// Only the keys the operator SUPPLIED are compared (an omitted one is not "different").
 	const givenKeys = Object.keys(plainRaw);
@@ -1247,6 +1353,8 @@ async function continueInstall(request: ContinueRequest): Promise<never> {
 				mode: 'abort',
 				execute: runConfirmed(invocation.execute, request.prompter !== undefined),
 				secrets: runSecrets,
+				...guarded,
+				projectConfig,
 				confirmDatabase: request.confirmDatabase,
 				unservedAttested: stdinPart.unserved,
 			},
@@ -1263,7 +1371,7 @@ async function continueInstall(request: ContinueRequest): Promise<never> {
 		const resolved = await resolveCatalogOf(savedRaw, prior);
 		if (resolved.errors.length > 0) fail(resolved.errors.join('; '));
 		catalog = resolved.catalog;
-		plan = buildInstallPlan(savedRaw, { priorEnv: prior, ontologyCatalog: catalog });
+		plan = buildInstallPlan(savedRaw, { priorEnv: prior, projectConfig, ontologyCatalog: catalog });
 		if (plan.errors.length > 0) fail(plan.errors.join('; '));
 	}
 	request.reporter.announce({
@@ -1281,6 +1389,8 @@ async function continueInstall(request: ContinueRequest): Promise<never> {
 			givenKeys,
 			plan,
 			secrets: runSecrets,
+			...guarded,
+			projectConfig,
 			ontologyCatalog: catalog,
 		},
 		request.reporter,
@@ -1289,6 +1399,26 @@ async function continueInstall(request: ContinueRequest): Promise<never> {
 }
 
 // ── the interactive front end ────────────────────────────────────────────────
+
+/** How long a reading of the settings is reused: the screens ask for it at every key. */
+const SETTINGS_SHOWN_MS = 2000;
+let settingsShown: { of: string; at: number; config: ProjectConfig | undefined } | null = null;
+
+/** The project's settings for the screens; a file corrected meanwhile is read again. */
+function projectConfigShown(
+	answersRaw: Readonly<Record<string, unknown>>,
+): ProjectConfig | undefined {
+	const of = JSON.stringify([
+		answersRaw.project,
+		answersRaw.project_config,
+		answersRaw.project_config_path,
+	]);
+	const now = Date.now();
+	if (settingsShown?.of !== of || now - settingsShown.at > SETTINGS_SHOWN_MS) {
+		settingsShown = { of, at: now, config: projectConfigFor({ ...answersRaw }) };
+	}
+	return settingsShown.config;
+}
 
 /** The prompt sink the selection chose (stdout, stderr, or /dev/tty). */
 function interactiveOutput(sink: 'stdout' | 'stderr' | 'tty'): {
@@ -1467,6 +1597,7 @@ async function interactiveInstall(
 			},
 		}),
 		priorEnv,
+		projectConfig: projectConfigShown,
 		thesauri: thesaurusOffer(),
 		host: { timezone: host.timezone, locale: host.locale },
 		givenSecrets: { ...secrets },

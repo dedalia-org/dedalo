@@ -84,6 +84,14 @@ import { DedaloError } from '../errors/dedalo_error.ts';
 import { type DevCertificatePlan, devCertificatePlan } from './dev_certificate.ts';
 import { type DevListenerPlan, devListenerPlan, devListenerWarnings } from './dev_listener.ts';
 import {
+	configCarried,
+	existingProject,
+	type ProjectAnswers,
+	projectInPlace,
+	projectNotes,
+	rootPasswordIsCurrent,
+} from './existing_project.ts';
+import {
 	type HierarchyMeta,
 	isCoreHierarchyTld,
 	offeredHierarchies,
@@ -128,6 +136,7 @@ import {
 	vendoredOntologyCatalog,
 } from './ontology_choice.ts';
 import { devTlsDir } from './paths.ts';
+import type { ProjectConfig } from './project_config.ts';
 
 /** One master server entry, as ONTOLOGY_SERVERS / CODE_SERVERS carry it. */
 export interface MasterServerEntry {
@@ -184,6 +193,14 @@ export const INSTALL_STEP_IDS = [
 	'install_ontologies',
 	'set_root_pw',
 	'install_hierarchies',
+	// an EXISTING project only (existing_project.ts): its records restored from a backup, or
+	// the database in place backed up first; then its v6 tool settings and passwords
+	'restore_project_database',
+	'backup_project_database',
+	'migrate_tool_config',
+	'migrate_passwords',
+	'reset_root_pw',
+	'check_root_login',
 	'register_tools',
 	'install_finish',
 	// developer route only (TODO-053, D4): `bun run dev` started once — /health and a root
@@ -268,6 +285,23 @@ export interface InstallAnswers {
 	route: InstallRoute;
 	/** The production instance name ('' on every other route). */
 	instance: string;
+	/** PROJECTS: a new project from the seed (default), or one that already exists (existing_project.ts). */
+	project: string;
+	/** existing: PROJECT_SOURCES — a backup file (default) or the database in place ('' on a new project). */
+	project_source: string;
+	/** existing, source backup: the pg_dump custom-format file (absolute). */
+	project_backup: string;
+	/** existing: PROJECT_CONFIGS — where its settings are carried from ('' on a new project). */
+	project_config: string;
+	/** existing: the v7 .env file or the v6 config directory (absolute). */
+	project_config_path: string;
+	/** existing: SET a new root password instead of checking the project's current one. */
+	reset_root_password: boolean;
+	/** The project has no media files (else its media folder must be in place). */
+	project_no_media: boolean;
+	/** existing, from v6: DEDALO_INFORMATION and DEDALO_INFO_KEY — what its v6 passwords are read with. SECRET. */
+	v6_information: string;
+	v6_info_key: string;
 	db_hostname: string;
 	db_port: string;
 	db_socket: string;
@@ -424,6 +458,15 @@ export interface InstallAnswers {
 const ANSWER_CLASS: Readonly<Record<keyof InstallAnswers, 'secret' | 'plain'>> = Object.freeze({
 	route: 'plain',
 	instance: 'plain',
+	project: 'plain',
+	project_source: 'plain',
+	project_backup: 'plain',
+	project_config: 'plain',
+	project_config_path: 'plain',
+	reset_root_password: 'plain',
+	project_no_media: 'plain',
+	v6_information: 'secret',
+	v6_info_key: 'secret',
 	db_hostname: 'plain',
 	db_port: 'plain',
 	db_socket: 'plain',
@@ -541,6 +584,8 @@ export interface EnvEntry {
 	readonly key: string;
 	readonly value: string;
 	readonly raw: boolean;
+	/** From the project's own settings: a run file records its name only. */
+	readonly carried?: true;
 }
 export interface EnvSection {
 	readonly comment: string;
@@ -549,6 +594,8 @@ export interface EnvSection {
 
 export interface InstallPlan {
 	readonly answers: InstallAnswers;
+	/** The project's own settings the engine needs while the install runs ({} = none carried). */
+	readonly projectBoot: Readonly<Record<string, string>>;
 	readonly langConfig: ReturnType<typeof deriveLangConfig>;
 	/** The .env body sections, in file order. */
 	readonly env: readonly EnvSection[];
@@ -983,8 +1030,65 @@ function hostIdentityAnswers(raw: RawAnswers): { timezone: string; locale: strin
 	};
 }
 
+/**
+ * The existing-project answers (existing_project.ts). A new project has none:
+ * their defaults are '' there, so one given is seen and refused.
+ */
+function projectAnswers(raw: RawAnswers): ProjectAnswers {
+	const project = textOr(raw, 'project', 'new');
+	const existing = existingProject({ project });
+	return {
+		project,
+		project_source: textOr(raw, 'project_source', existing ? 'backup' : ''),
+		// Absolute HERE, like ontology_source: a delegated child has another cwd.
+		project_backup: absoluteOrEmpty(text(raw, 'project_backup')),
+		project_config: textOr(raw, 'project_config', existing ? 'none' : ''),
+		project_config_path: absoluteOrEmpty(text(raw, 'project_config_path')),
+		reset_root_password: flag(raw, 'reset_root_password'),
+		project_no_media: flag(raw, 'project_no_media'),
+		v6_information: text(raw, 'v6_information'),
+		v6_info_key: text(raw, 'v6_info_key'),
+	};
+}
+
+/** The host's time zone and locale — a NEW project's defaults only: an existing one has its own. */
+function localeAnswers(raw: RawAnswers, project: ProjectAnswers) {
+	return existingProject(project)
+		? { timezone: text(raw, 'timezone'), locale: text(raw, 'locale') }
+		: hostIdentityAnswers(raw);
+}
+
+/**
+ * The chosen ontologies. An existing project's are the ones it ALREADY carries:
+ * no default (`oh` is a new project's), so an absent answer stays empty and the
+ * validation refuses it or takes it from the carried file.
+ */
+function ontologyAnswers(raw: RawAnswers, project: ProjectAnswers) {
+	if (!existingProject(project)) return normalizeOntologyChoice(raw.ontologies);
+	const named = listOf(raw.ontologies ?? []);
+	// Kept as given: `default` / `none` are refused by name (existing_project.ts), never read as `oh`.
+	if (named.length === 0 || named.includes('default') || named.includes('none')) {
+		return { ontologies: named, notes: [], errors: [] };
+	}
+	return normalizeOntologyChoice(raw.ontologies);
+}
+
+/**
+ * The route's defaults for an existing project. In place, the database IS the
+ * project's: never one the installer creates, and its name and role are asked —
+ * a new install's derived names would point at another database. Its own
+ * configuration decides who may see its media, so no default is written over it.
+ */
+function projectDefaults(d: RouteDefaults, project: ProjectAnswers): RouteDefaults {
+	const placed =
+		d.db_mode !== '' && projectInPlace(project)
+			? { ...d, db_mode: 'existing', db_database: '', db_username: '', db_socket: '' }
+			: d;
+	return configCarried(project) ? { ...placed, media_access_mode: '' } : placed;
+}
+
 /** Database + entity + locale answers (the plan's defaults live here; the route's in `d`). */
-function coreAnswers(raw: RawAnswers, d: RouteDefaults) {
+function coreAnswers(raw: RawAnswers, d: RouteDefaults, project: ProjectAnswers) {
 	const entity = text(raw, 'entity');
 	return {
 		db_hostname: textOr(raw, 'db_hostname', d.db_hostname),
@@ -998,7 +1102,7 @@ function coreAnswers(raw: RawAnswers, d: RouteDefaults) {
 		information: textOr(raw, 'information', 'ts-install'),
 		info_key: textOr(raw, 'info_key', 'ts'),
 		// THIS machine's, never one institution's (C3-21): install_validation.ts.
-		...hostIdentityAnswers(raw),
+		...localeAnswers(raw, project),
 		langs: parseLangs(raw.langs),
 		app_lang_default: optionalText(raw, 'app_lang_default'),
 		data_lang_default: optionalText(raw, 'data_lang_default'),
@@ -1170,11 +1274,13 @@ export function normalizeInstallAnswers(raw: RawAnswers): {
 	const instance = text(raw, 'instance');
 	// Level 1 first (the instance's own defaults), then every default derived from it.
 	const identity = routeDefaults(route, instance);
-	const defaults = routeDefaults(route, instance, {
+	const project = projectAnswers(raw);
+	const forRoute = routeDefaults(route, instance, {
 		install_dir: textOr(raw, 'install_dir', identity.install_dir),
 		service_user: textOr(raw, 'service_user', identity.service_user),
 	});
-	const ontologyChoice = normalizeOntologyChoice(raw.ontologies);
+	const defaults = projectDefaults(forRoute, project);
+	const ontologyChoice = ontologyAnswers(raw, project);
 	const declinedChoice = normalizeDeclinedDependencies(raw.declined_dependencies);
 	const serversErrors: string[] = [];
 	const update_servers = parseUpdateServers(raw.update_servers, serversErrors);
@@ -1185,7 +1291,8 @@ export function normalizeInstallAnswers(raw: RawAnswers): {
 	const answers: InstallAnswers = {
 		route,
 		instance,
-		...coreAnswers(raw, defaults),
+		...project,
+		...coreAnswers(raw, defaults, project),
 		...serviceAnswers(raw, defaults),
 		update_servers,
 		hierarchies: parseHierarchies(raw.hierarchies, notes, errors, problems),
@@ -1205,7 +1312,7 @@ export function normalizeInstallAnswers(raw: RawAnswers): {
 	errors.push(...validation.map((item) => item.message));
 	return {
 		answers,
-		notes: [...notes, ...ontologyChoice.notes],
+		notes: [...notes, ...ontologyChoice.notes, ...projectNotes(answers)],
 		errors: [...errors, ...ontologyChoice.errors, ...declinedChoice.errors],
 		fieldErrors: [
 			...problems,
@@ -1541,19 +1648,88 @@ function envSections(
 	prior: Readonly<Record<string, string>>,
 	activeOntologyTlds: readonly string[],
 	listener: DevListenerPlan | null,
+	carried: ProjectConfig | undefined,
 ): EnvSection[] {
-	return [
+	// A carried configuration holds the project's own entity, languages and ontologies:
+	// the plan writes none of them, so no default can replace one.
+	const own = !configCarried(a);
+	const planned = [
 		databaseSection(a),
-		entitySection(a),
-		langSection(l),
-		updateServersSection(a, prior),
-		ontologiesSection(activeOntologyTlds),
+		...onlyIf(own, entitySection(a)),
+		...onlyIf(own, langSection(l)),
+		...onlyIf(own || a.update_servers === 'none', updateServersSection(a, prior)),
+		...onlyIf(own, ontologiesSection(activeOntologyTlds)),
 		servingSection(a, listener),
 		publicHostSection(a, prior),
 		diffusionSection(a),
 		mailerSection(a),
 		devSection(listener),
-	].filter((section) => section.entries.length > 0);
+	];
+	return [...planned, carriedSection(planned, carried)].filter(
+		(section) => section.entries.length > 0,
+	);
+}
+
+/** The official servers, for the project whose own settings name none (as a new one gets them). */
+function defaultServers(carried: Readonly<Record<string, string>>): Record<string, string> {
+	const servers = {
+		ONTOLOGY_SERVERS: OFFICIAL_ONTOLOGY_SERVER,
+		CODE_SERVERS: OFFICIAL_CODE_SERVER,
+	};
+	return Object.fromEntries(
+		Object.entries(servers)
+			.filter(([key]) => carried[key] === undefined)
+			.map(([key, server]) => [key, JSON.stringify([server])]),
+	);
+}
+
+/** The project's own settings (project_config.ts), except the keys this install's answers decide. */
+function carriedSection(
+	planned: readonly EnvSection[],
+	config: ProjectConfig | undefined,
+): EnvSection {
+	const decided = new Set(planned.flatMap((section) => section.entries.map((item) => item.key)));
+	if (config === undefined) return { comment: '', entries: [] };
+	const own = Object.entries(config.assignments)
+		.filter(([key, value]) => !decided.has(key) && !hasIllegalControlCharacter(value))
+		.map(([key, value]) => ({ ...entry(key, value), carried: true as const }));
+	const servers = Object.entries(defaultServers(config.assignments))
+		.filter(([key]) => !decided.has(key))
+		.map(([key, value]) => entry(key, value, true));
+	return {
+		comment: "# --- The project's own settings, carried from its earlier configuration ---",
+		entries: [...own, ...servers],
+	};
+}
+
+/** What the Review says of the carried settings: every key by name, no value. */
+function carriedNotes(env: readonly EnvSection[], config: ProjectConfig | undefined): string[] {
+	if (config === undefined || config.problems.length > 0) return [];
+	const entries = env.flatMap((section) => section.entries);
+	const carried = entries.filter((item) => item.carried === true).map((item) => item.key);
+	const replaced = Object.keys(config.assignments).filter((key) => !carried.includes(key));
+	const line = (what: string, names: readonly string[]): string[] =>
+		names.length === 0 ? [] : [`${what} (${names.length}): ${names.join(', ')}`];
+	return [
+		...line("the project's settings carried", carried),
+		...line('replaced by the answers of this install', replaced),
+		...line('left out: they belong to the old server, or this release has no use for them', [
+			...config.leftOut,
+		]),
+	];
+}
+
+/** What the operator must check or set by hand about the carried settings. */
+function carriedWarnings(config: ProjectConfig | undefined): string[] {
+	if (config === undefined || config.problems.length > 0) return [];
+	return [
+		...config.notices,
+		...(config.byHand.length === 0
+			? []
+			: [
+					`set these by hand after the install — v6 computes them, or their form is not v7's: ${config.byHand.join('; ')}`,
+				]),
+	];
 }
 
 /**
@@ -1580,6 +1756,30 @@ export function hasIllegalControlCharacter(value: string): boolean {
 // ── the steps ────────────────────────────────────────────────────────────────
 
 /**
+ * The steps that differ by project. A NEW one is seeded; an EXISTING one is never:
+ * its records are restored from the backup, or backed up where they are, and its
+ * accounts are converted and checked instead of a first root password being set.
+ * `migrate_passwords` is always planned for it: whether a v6 password is left is
+ * only known once the records are read, and with none it changes nothing.
+ */
+function projectSteps(a: InstallAnswers): Partial<Record<InstallStepId, boolean>> {
+	const existing = existingProject(a);
+	return {
+		stage_ontologies: !existing,
+		install_db_from_default_file: !existing,
+		install_ontologies: !existing,
+		set_root_pw: !existing,
+		install_hierarchies: !existing,
+		restore_project_database: existing && !projectInPlace(a),
+		backup_project_database: projectInPlace(a),
+		migrate_tool_config: existing && a.project_config === 'v6_config',
+		migrate_passwords: existing,
+		reset_root_pw: existing && a.reset_root_password,
+		check_root_login: existing,
+	};
+}
+
+/**
  * The ENGINE step list: the optional probes and tool registration follow the
  * answers; the development dependencies are the developer route's alone — a
  * host route's delegated engine child keeps its route's name (engine_only), and
@@ -1591,6 +1791,7 @@ export function engineSteps(
 ): InstallStepId[] {
 	const developer = a.route === 'developer' && !a.engine_only;
 	const optional: Partial<Record<InstallStepId, boolean>> = {
+		...projectSteps(a),
 		test_diffusion_connection: a.diffusion,
 		test_mailer_connection: a.mailer,
 		install_dev_dependencies: developer,
@@ -1655,6 +1856,8 @@ interface PlannedOntologies {
  * dependency never makes a fetch necessary).
  */
 export function planCatalogNeeded(answers: InstallAnswers, source: OntologySource): boolean {
+	// An existing project installs no ontology: no server is ever asked for one.
+	if (existingProject(answers)) return false;
 	return ontologyCatalogNeeded(
 		answers.ontologies,
 		source,
@@ -1702,6 +1905,29 @@ function closedOntologies(
 	};
 }
 
+/**
+ * An EXISTING project's ontologies: the ones it already carries, exactly as
+ * answered — nothing is staged, and no declared dependency is added (a domain
+ * its database does not hold must never be listed as active). [] while a carried
+ * configuration holds them.
+ */
+function keptOntologies(
+	answers: InstallAnswers,
+	prior: Readonly<Record<string, string>>,
+): PlannedOntologies {
+	return {
+		source: ontologySourceFor(answers, prior),
+		request: null,
+		activeOntologyTlds: configCarried(answers) ? [] : activeOntologyTldsOf(answers.ontologies),
+		hierarchyDependencies: [],
+		hierarchyInstall: [],
+		notes: [],
+		warnings: [],
+		errors: [],
+		fieldErrors: [],
+	};
+}
+
 /** The front end's programming error: a catalog the choice needs was not handed in. */
 function unresolvedCatalog(source: OntologySource): string {
 	return `the ontology catalog of ${ontologySourceLabel(source)} was not resolved`;
@@ -1717,6 +1943,7 @@ function planOntologies(
 	prior: Readonly<Record<string, string>>,
 	given: OntologyCatalog | undefined,
 ): PlannedOntologies {
+	if (existingProject(answers)) return keptOntologies(answers, prior);
 	const source = ontologySourceFor(answers, prior);
 	if (given === undefined && planCatalogNeeded(answers, source)) {
 		return {
@@ -1789,12 +2016,16 @@ export function buildInstallPlan(
 		devTlsDir?: string;
 		/** This machine's IPv4 network addresses (default: dev_tls.ts machineIpv4Addresses). */
 		lanAddresses?: () => readonly string[];
+		/** An existing project's own settings, read (project_config.ts); absent = not read yet. */
+		projectConfig?: ProjectConfig;
 	} = {},
 ): InstallPlan {
-	const { answers, notes, errors, fieldErrors: answerFieldErrors } = normalizeInstallAnswers(raw);
+	const normalized = normalizeInstallAnswers(raw);
+	const { answers } = normalized;
 	const passwordErrors = rootPasswordErrors(
 		context.rootPassword,
 		context.requireRootPassword === true,
+		rootPasswordIsCurrent(answers),
 	);
 	const prior = context.priorEnv ?? {};
 	const langConfig = deriveLangConfig({
@@ -1810,18 +2041,28 @@ export function buildInstallPlan(
 		...keptDevListenerProblems(devListener),
 		...(devCertificate?.errors ?? []),
 	];
-	const env = envSections(answers, langConfig, prior, ontologies.activeOntologyTlds, devListener);
+	const carried = configCarried(answers) ? context.projectConfig : undefined;
+	const { activeOntologyTlds } = ontologies;
+	const env = envSections(answers, langConfig, prior, activeOntologyTlds, devListener, carried);
 	const thesauri = closedThesauri(
-		[
-			...answers.hierarchies,
-			...ontologies.hierarchyInstall.filter((tld) => !answers.hierarchies.includes(tld)),
-		],
+		[...new Set([...answers.hierarchies, ...ontologies.hierarchyInstall])],
 		answers,
-		ontologies.activeOntologyTlds,
+		activeOntologyTlds,
 	);
 	const hierarchies = thesauri.hierarchies;
 	const suggestionErrors: string[] = [];
-	const suggestions = thesaurusSuggestions(hierarchies, suggestionErrors);
+	const suggestions = suggestionsFor(answers, hierarchies, suggestionErrors);
+	const refused = planRefusals({
+		normalized,
+		listener: keptListenerErrors,
+		project: carried,
+		ontologies,
+		thesauri,
+		suggestions: suggestionErrors,
+		langs: langConfig,
+		env,
+		password: passwordErrors,
+	});
 	return {
 		answers,
 		langConfig,
@@ -1841,32 +2082,89 @@ export function buildInstallPlan(
 		ontologySource: ontologySourceView(ontologies.source),
 		ontologyRequest: ontologies.request,
 		activeOntologyTlds: ontologies.activeOntologyTlds,
-		notes: [...notes, ...ontologies.notes, ...thesauri.notes, ...(devCertificate?.notes ?? [])],
-		warnings: [...ontologies.warnings, ...thesauri.warnings, ...devListenerWarnings(devListener)],
+		notes: [
+			...normalized.notes,
+			...carriedNotes(env, carried),
+			...ontologies.notes,
+			...thesauri.notes,
+			...(devCertificate?.notes ?? []),
+		],
+		warnings: [
+			...carriedWarnings(carried),
+			...ontologies.warnings,
+			...thesauri.warnings,
+			...devListenerWarnings(devListener),
+		],
+		projectBoot: carriedBoot(carried),
 		rootPasswordErrors: passwordErrors,
+		...refused,
+	};
+}
+
+const carriedBoot = (carried: ProjectConfig | undefined): InstallPlan['projectBoot'] =>
+	carried?.boot ?? {};
+
+/** The thesauri worth suggesting: a new project's only. */
+function suggestionsFor(
+	answers: InstallAnswers,
+	hierarchies: readonly string[],
+	errors: string[],
+): InstallPlan['suggestions'] {
+	return existingProject(answers) ? [] : thesaurusSuggestions(hierarchies, errors);
+}
+
+/** Every refusal of a plan: as sentences, and beside the question each belongs to. */
+function planRefusals(from: {
+	normalized: { errors: readonly string[]; fieldErrors: readonly FieldError[] };
+	listener: readonly FieldError[];
+	project: ProjectConfig | undefined;
+	ontologies: { errors: readonly string[]; fieldErrors: readonly FieldError[] };
+	thesauri: { errors: readonly string[]; choiceErrors: readonly string[] };
+	suggestions: readonly string[];
+	langs: LangConfig;
+	env: readonly EnvSection[];
+	password: readonly string[];
+}): Pick<InstallPlan, 'errors' | 'fieldErrors'> {
+	const project = from.project?.problems ?? [];
+	return {
 		errors: [
 			...new Set([
-				...errors,
-				...keptListenerErrors.map((item) => item.message),
-				...ontologies.errors,
-				...thesauri.errors,
-				...suggestionErrors,
+				...from.normalized.errors,
+				...from.listener.map((item) => item.message),
+				...project,
+				...from.ontologies.errors,
+				...from.thesauri.errors,
+				...from.suggestions,
 			]),
-			...langConfig.errors.map((error) => `languages: ${error}`),
-			...controlCharacterErrors(env),
-			...passwordErrors,
+			...from.langs.errors.map((error) => `languages: ${error}`),
+			...controlCharacterErrors(from.env),
+			...from.password,
 		],
 		fieldErrors: [
-			...answerFieldErrors,
-			...keptListenerErrors,
-			...ontologies.fieldErrors,
+			...from.normalized.fieldErrors,
+			...from.listener,
+			...project.map((message) => ({ key: 'project_config_path' as const, message })),
+			...from.ontologies.fieldErrors,
 			// A chosen thesaurus whose declared ontology is not installed (closeThesaurusChoice).
-			...thesauri.choiceErrors.map((message) => ({ key: 'hierarchies', message })),
-			...langConfig.fieldErrors.map((item) => ({
+			...from.thesauri.choiceErrors.map((message) => ({ key: 'hierarchies', message })),
+			...from.langs.fieldErrors.map((item) => ({
 				key: item.key,
 				message: `languages: ${item.message}`,
 			})),
 		],
+	};
+}
+
+/** The mandatory language keys of the boot environment. */
+function langBootEnv(l: LangConfig): Record<string, string> {
+	return {
+		DEDALO_APPLICATION_LANGS: JSON.stringify(l.applicationLangs),
+		DEDALO_PROJECTS_DEFAULT_LANGS: JSON.stringify(l.projectsDefaultLangs),
+		DEDALO_APPLICATION_LANGS_DEFAULT: l.applicationLangsDefault,
+		DEDALO_DATA_LANG_DEFAULT: l.dataLangDefault,
+		DEDALO_APPLICATION_LANG: l.applicationLangsDefault,
+		DEDALO_DATA_LANG: l.dataLangDefault,
+		DEDALO_STRUCTURE_LANG: l.structureLang,
 	};
 }
 
@@ -1880,7 +2178,9 @@ export function cliBootEnv(plan: InstallPlan): Record<string, string> {
 	const a = plan.answers;
 	const l = plan.langConfig;
 	return {
-		ENTITY: a.entity,
+		// The project's own, first: an answer below wins.
+		...plan.projectBoot,
+		...(configCarried(a) ? {} : { ENTITY: a.entity }),
 		DB_NAME: a.db_database,
 		DB_HOST: a.db_hostname,
 		DB_PORT: a.db_port,
@@ -1896,15 +2196,23 @@ export function cliBootEnv(plan: InstallPlan): Record<string, string> {
 		// `--engine-only` run checked and created <private>/backups/db, then its
 		// --resume, booted from the written .env, found <backup_dir>/db missing).
 		...(backupDbDir(a) === '' ? {} : { DEDALO_BACKUP_DIR: backupDbDir(a) }),
-		DEDALO_APPLICATION_LANGS: JSON.stringify(l.applicationLangs),
-		DEDALO_PROJECTS_DEFAULT_LANGS: JSON.stringify(l.projectsDefaultLangs),
-		DEDALO_APPLICATION_LANGS_DEFAULT: l.applicationLangsDefault,
-		DEDALO_DATA_LANG_DEFAULT: l.dataLangDefault,
-		DEDALO_APPLICATION_LANG: l.applicationLangsDefault,
-		DEDALO_DATA_LANG: l.dataLangDefault,
-		DEDALO_STRUCTURE_LANG: l.structureLang,
+		// A carried configuration's entity and languages are the project's own: never these defaults.
+		...(configCarried(a) ? {} : langBootEnv(l)),
 	};
 }
+
+/**
+ * What config.ts needs to start, for an --abort before the project's settings were
+ * written and that no longer finds them: it undoes files and folders, and reads no
+ * entity or language.
+ */
+export const ABORT_BOOT_ENV: Readonly<Record<string, string>> = Object.freeze({
+	ENTITY: 'aborted_install',
+	DEDALO_APPLICATION_LANGS: '{"lg-eng":"English"}',
+	DEDALO_APPLICATION_LANGS_DEFAULT: 'lg-eng',
+	DEDALO_DATA_LANG_DEFAULT: 'lg-eng',
+	DEDALO_PROJECTS_DEFAULT_LANGS: '["lg-eng"]',
+});
 
 // ── the CLI front end's argv mapping ────────────────────────────────────────
 
@@ -1922,6 +2230,12 @@ export const INSTALL_CLI_FLAGS: readonly {
 }[] = Object.freeze([
 	{ flag: '--route', key: 'route', kind: 'value' },
 	{ flag: '--instance', key: 'instance', kind: 'value' },
+	// An existing project (existing_project.ts). Its two v6 secrets have NO flag: argv is visible in `ps`.
+	{ flag: '--project', key: 'project', kind: 'value' },
+	{ flag: '--project-source', key: 'project_source', kind: 'value' },
+	{ flag: '--project-backup', key: 'project_backup', kind: 'value' },
+	{ flag: '--project-config', key: 'project_config', kind: 'value' },
+	{ flag: '--project-config-path', key: 'project_config_path', kind: 'value' },
 	{ flag: '--db-host', key: 'db_hostname', kind: 'value' },
 	{ flag: '--db-port', key: 'db_port', kind: 'value' },
 	{ flag: '--db-socket', key: 'db_socket', kind: 'value' },
@@ -1984,6 +2298,8 @@ export const INSTALL_CLI_FLAGS: readonly {
 	{ flag: '--image-version', key: 'image_version', kind: 'value' },
 	{ flag: '--pg-bin-path', key: 'pg_bin_path', kind: 'value' },
 	{ flag: '--root-password', key: null, kind: 'value' },
+	{ flag: '--reset-root-password', key: 'reset_root_password', kind: 'bool' },
+	{ flag: '--project-no-media', key: 'project_no_media', kind: 'bool' },
 	{ flag: '--diffusion', key: 'diffusion', kind: 'bool' },
 	{ flag: '--mailer', key: 'mailer', kind: 'bool' },
 	{ flag: '--no-update-servers', key: 'update_servers', kind: 'bool' },
@@ -2527,6 +2843,8 @@ const SWITCH_ANSWERS: Readonly<Record<SwitchAnswer, true>> = Object.freeze({
 	backup_site_builder: true,
 	engine_only: true,
 	public_host_keep_private: true,
+	reset_root_password: true,
+	project_no_media: true,
 });
 
 /**

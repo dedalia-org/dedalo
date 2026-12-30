@@ -15,6 +15,7 @@
  * but never through the site. Read back from the running process, not assumed.
  */
 
+import { existingProject } from '../../existing_project.ts';
 import type { ExecCommand, HostCtx, HostPlanCtx, HostStepDefinition } from '../contract.ts';
 import { executeCommands } from '../execute.ts';
 import { hostRefuse } from '../refuse.ts';
@@ -209,16 +210,25 @@ export interface PollBound {
 	look: string;
 }
 
+/**
+ * The first boot's bound. An existing project's has none: how long its records take is
+ * theirs to say, a unit systemd gave up still ends the wait at once, and Ctrl-C loses
+ * nothing (--resume waits again).
+ */
+function firstBootBound(ctx: HostPlanCtx): PollBound {
+	return {
+		limitMs: existingProject(ctx.answers) ? Number.POSITIVE_INFINITY : FIRST_BOOT_LIMIT_MS,
+		intervalMs: POLL_MS,
+		look: `see journalctl -u ${serverUnit(ctx)}`,
+	};
+}
+
 /** Poll `check` until it holds or the bound passes (a progress line every ~10 rounds). */
 export async function pollUntil(
 	ctx: HostCtx,
 	check: () => Promise<boolean>,
 	what: string,
-	bound: PollBound = {
-		limitMs: FIRST_BOOT_LIMIT_MS,
-		intervalMs: POLL_MS,
-		look: `see journalctl -u ${serverUnit(ctx)}`,
-	},
+	bound: PollBound = firstBootBound(ctx),
 ): Promise<void> {
 	const started = ctx.now();
 	for (let round = 1; !(await check()); round++) {
@@ -270,15 +280,18 @@ export const host_first_boot: HostStepDefinition = {
 		await executeCommands(startCommands(ctx), ctx);
 		ctx.created.served = true;
 		ctx.save();
+		const bound = firstBootBound(ctx);
 		await pollUntil(
 			ctx,
 			() => holdsOrGivenUp(ctx, () => healthy(ctx)),
 			'the engine answering /health',
+			bound,
 		);
 		await pollUntil(
 			ctx,
 			() => holdsOrGivenUp(ctx, () => migrated(ctx)),
 			'every migration recorded',
+			bound,
 		);
 		const domain = await engineDomainProblem(ctx);
 		if (domain !== null) hostRefuse('install.step_failed', domain);

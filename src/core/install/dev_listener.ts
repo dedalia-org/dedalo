@@ -258,6 +258,7 @@ export function devListenerPlan(
 		| 'route'
 		| 'engine_only'
 		| 'entity'
+		| 'db_database'
 		| 'unix_socket'
 		| 'dev_port'
 		| 'dev_host'
@@ -283,7 +284,9 @@ export function devListenerPlan(
 	const socket = serving.answered(
 		DEV_SOCKET_KEY,
 		answers.unix_socket,
-		devSocketDefault(answers.entity),
+		// The entity of an existing project is in its configuration file, not read yet: its
+		// database names the socket, so two checkouts never share one.
+		devSocketDefault(answers.entity || answers.db_database),
 	);
 	return {
 		port,

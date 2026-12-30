@@ -981,7 +981,7 @@ describe('refusals, each before anything changes (f)', () => {
 					},
 				],
 			},
-			sentence: `database ${DB} already exists`,
+			sentence: `database ${DB} already exists — choose another name, or use it with --db-mode existing only if it is EMPTY`,
 		},
 		{
 			name: 'the role exists',
@@ -993,7 +993,7 @@ describe('refusals, each before anything changes (f)', () => {
 					},
 				],
 			},
-			sentence: `role ded_${INSTANCE} already exists`,
+			sentence: `role ded_${INSTANCE} already exists — choose another service user, or use this role and an EMPTY database with --db-mode existing`,
 		},
 		{
 			name: 'the server unit is enabled',

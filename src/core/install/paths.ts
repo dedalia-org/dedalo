@@ -77,3 +77,9 @@ export const HIERARCHY_IMPORT_DIR: string = join(projectRoot, 'install/import/hi
  * to touch an install).
  */
 export const SAMPLE_ENV_PATH: string = join(projectRoot, 'install/sample.env');
+
+/** The script a superuser runs to hand an existing project's database to its role (existing_target.ts). */
+export const PROJECT_OWNERSHIP_SQL_PATH: string = join(
+	projectRoot,
+	'install/db/project_ownership.sql',
+);

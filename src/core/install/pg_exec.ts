@@ -35,6 +35,11 @@ export interface DbConnDescriptor {
 	 * rule the engine's pool applies (resolvePgTransport, src/config/pg_transport.ts).
 	 */
 	socket?: string;
+	/**
+	 * Run the client as this system user (`runuser`, so only from root): PEER login
+	 * maps the system user to the role, and root is no role. Absent = this process's user.
+	 */
+	osUser?: string;
 }
 
 /** Build a descriptor from the frozen config (a running server's own database). */
@@ -265,7 +270,13 @@ export async function runPsql(
 	// be re-parsed as a psql option (CMD-01). Was a bare positional argv element.
 	const streamed = options.stdin instanceof ReadableStream ? options.stdin : null;
 	const child = Bun.spawn(
-		[resolvePgBinary('psql'), `--dbname=${database}`, ...connArgs(conn), ...args],
+		[
+			...osUserArgv(conn),
+			resolvePgBinary('psql'),
+			`--dbname=${database}`,
+			...connArgs(conn),
+			...args,
+		],
 		{
 			stdin: streamed ?? (options.stdin !== undefined ? 'pipe' : 'ignore'),
 			stdout: 'pipe',
@@ -285,6 +296,13 @@ export async function runPsql(
 		new Response(child.stderr).text(),
 	]);
 	return { exitCode, stdout: stdout.trim(), stderr: stderr.trim() };
+}
+
+/** The prefix that runs a client as the descriptor's system user (none without one). */
+export function osUserArgv(conn: DbConnDescriptor): string[] {
+	if (conn.osUser === undefined) return [];
+	assertSafeConnField('system user', conn.osUser);
+	return ['runuser', '-u', conn.osUser, '--'];
 }
 
 /** SIGKILL `child` when `signal` fires (or already fired); the listener goes with the child. */

@@ -4,13 +4,16 @@
  * server boots (any other install_status is refused at boot with exit 78 —
  * src/config/install_state.ts, src/boot_refusal.ts).
  *
- * Seal guard (PHP parity): refuse unless the DB actually has a root user WITH a
- * password set — a forged install_finish must never seal a half-built instance.
+ * Seal guard: refuse unless the DB actually has a root user WITH a password in the
+ * ONE form the login reads (an Argon2 hash — root_pw.ts rootPasswordState): a forged
+ * install_finish must never seal a half-built instance, nor one that only holds a
+ * v6 password value, which the login refuses.
  */
 
 import { setServerState } from '../resolve/server_state.ts';
-import { connFromConfig, type DbConnDescriptor, runPsqlScript } from './pg_exec.ts';
+import type { DbConnDescriptor } from './pg_exec.ts';
 import { refuseInstall } from './refuse.ts';
+import { type RootPasswordState, rootPasswordState } from './root_pw.ts';
 
 /** The step's answer on the ONLY path that returns: sealed (every refusal throws). */
 export interface InstallFinishResult {
@@ -18,27 +21,18 @@ export interface InstallFinishResult {
 	msg: string;
 }
 
-const ROOT_SECTION_ID = -1;
-const USERS_SECTION_TIPO = 'dd128';
-const PASSWORD_COMPONENT = 'dd133';
+/** Why each root credential other than a usable one cannot be sealed. */
+const UNSEALABLE: Readonly<Record<Exclude<RootPasswordState, 'set'>, string>> = Object.freeze({
+	missing: 'root user not found (run the database install step)',
+	empty: 'root password is not set',
+	legacy:
+		'the root password is not an Argon2 hash (a Dédalo v6 value?), so root could not log in — set it with `bun run root:password`, then resume. If a project was restored into this database, do NOT use --abort: it empties the database',
+});
 
-/** Seal the install once the root user + password exist. */
+/** Seal the install once the root user has an Argon2 password. */
 export async function installFinish(conn?: DbConnDescriptor): Promise<InstallFinishResult> {
-	const connection = conn ?? connFromConfig();
-	const probe = await runPsqlScript(
-		connection,
-		`SELECT coalesce(jsonb_array_length(string->'${PASSWORD_COMPONENT}'), 0) FROM matrix_users WHERE section_id = ${ROOT_SECTION_ID} AND section_tipo = '${USERS_SECTION_TIPO}'`,
-		{ flags: ['-tA'] },
-	);
-	if (probe.exitCode !== 0 || probe.stdout.trim() === '') {
-		refuseInstall(
-			'install.state_conflict',
-			'Cannot seal: root user not found (run the database install step)',
-		);
-	}
-	if (Number(probe.stdout.trim()) < 1) {
-		refuseInstall('install.state_conflict', 'Cannot seal: root password is not set');
-	}
+	const state = await rootPasswordState(conn);
+	if (state !== 'set') refuseInstall('install.state_conflict', `Cannot seal: ${UNSEALABLE[state]}`);
 	setServerState({ install_status: 'sealed' });
 	return { ok: true, msg: 'Installation complete' };
 }

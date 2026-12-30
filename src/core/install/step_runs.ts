@@ -8,8 +8,18 @@
  * module is imported lazily — while the policy half reads the run files.
  */
 
-import type { InstallStepId } from './install_plan.ts';
+import type { LegacyKeyMaterial } from '../security/legacy_password.ts';
+import { mediaInPlace } from './existing_project.ts';
+import type { InstallRoute, InstallStepId } from './install_plan.ts';
 import type { OntologyCatalog, OntologyInstallRequest } from './ontology_choice.ts';
+import type { ProjectConfig } from './project_config.ts';
+import type { ProjectMediaPlace } from './project_media.ts';
+
+/** Where a route keeps an existing project's media (default: a folder this account alone uses). */
+const MEDIA_PLACE: Readonly<Partial<Record<InstallRoute, ProjectMediaPlace>>> = {
+	production: 'served',
+	docker: 'volume',
+};
 
 /** What a step's `run` needs — the answers plus the per-step extras. */
 export interface InstallStepInputs {
@@ -34,6 +44,12 @@ export interface InstallStepInputs {
 	 * any seeded database.
 	 */
 	readonly installId?: string;
+	/** backup_project_database: the backup's file name (project_database.ts projectBackupName). */
+	readonly projectBackup?: string;
+	/** An existing project's own settings, while a step still needs them (project_config.ts). */
+	readonly projectConfig?: ProjectConfig;
+	/** migrate_passwords: what v6 encrypted its passwords with; null = not known. */
+	readonly legacyKey?: LegacyKeyMaterial | null;
 }
 
 /** A step's raw engine outcome; `ok`/`msg` are what the executor reads. */
@@ -75,17 +91,29 @@ export const STEP_RUNS: {
 	persist_config: async (inputs) => {
 		const { persistConfig } = await import('./config_persist.ts');
 		return {
-			...(await persistConfig({ ...inputs.posted }, { ontologyCatalog: inputs.ontologyCatalog })),
+			...(await persistConfig(
+				{ ...inputs.posted },
+				{ ontologyCatalog: inputs.ontologyCatalog, projectConfig: inputs.projectConfig },
+			)),
 		};
 	},
 	check_directories: async (inputs) => {
 		const { checkDirectories } = await import('./directories.ts');
-		return { ...checkDirectories({ create: inputs.createDirectories }) };
+		const { posted } = inputs;
+		return {
+			...checkDirectories({
+				create: inputs.createDirectories,
+				...(mediaInPlace(posted)
+					? { projectMedia: MEDIA_PLACE[posted.route as InstallRoute] ?? 'folder' }
+					: {}),
+			}),
+		};
 	},
 	stage_ontologies: async (inputs) => {
 		const { stageOntologies } = await import('./ontology_install.ts');
 		const request = inputs.ontologyRequest;
 		if (request === undefined) {
+			// lazy:cold this table loads before the configuration does; only the running step needs it
 			const { refuseInstall } = await import('./refuse.ts');
 			return refuseInstall(
 				'install.invalid_input',
@@ -121,6 +149,43 @@ export const STEP_RUNS: {
 			...(await installHierarchies([...(inputs.hierarchies ?? [])], undefined, inputs.actorUserId)),
 		};
 	},
+	restore_project_database: async (inputs) => {
+		// lazy:cold this table loads before the configuration does; only the running step needs it
+		const { restoreProjectDatabase } = await import('./project_database.ts');
+		const path = String(inputs.posted.project_backup ?? '');
+		return { ...(await restoreProjectDatabase(path, inputs.installId ?? '')) };
+	},
+	backup_project_database: async (inputs) => {
+		// lazy:cold this table loads before the configuration does; only the running step needs it
+		const { backupProjectDatabase } = await import('./project_database.ts');
+		return { ...(await backupProjectDatabase(inputs.projectBackup ?? '', inputs.installId ?? '')) };
+	},
+	migrate_tool_config: async (inputs) => {
+		// lazy:cold this table loads before the configuration does; only the running step needs it
+		const { carryToolSettings } = await import('./project_steps.ts');
+		if (inputs.projectConfig === undefined) {
+			// lazy:cold this table loads before the configuration does; only the running step needs it
+			const { refuseInstall } = await import('./refuse.ts');
+			return refuseInstall('install.invalid_input', 'the v6 configuration was not read');
+		}
+		return { ...(await carryToolSettings(inputs.projectConfig.toolMoves)) };
+	},
+	migrate_passwords: async (inputs) => {
+		// lazy:cold this table loads before the configuration does; only the running step needs it
+		const { convertProjectPasswords } = await import('./project_steps.ts');
+		const rootReset = inputs.posted.reset_root_password === true;
+		return { ...(await convertProjectPasswords(inputs.legacyKey ?? null, rootReset)) };
+	},
+	reset_root_pw: async (inputs) => {
+		// lazy:cold this table loads before the configuration does; only the running step needs it
+		const { resetProjectRoot } = await import('./project_steps.ts');
+		return { ...(await resetProjectRoot(inputs.rootPassword ?? '')) };
+	},
+	check_root_login: async (inputs) => {
+		// lazy:cold this table loads before the configuration does; only the running step needs it
+		const { checkProjectRoot } = await import('./project_steps.ts');
+		return { ...(await checkProjectRoot(inputs.rootPassword ?? '')) };
+	},
 	register_tools: async () => {
 		const { registerInstallTools } = await import('./register_tools.ts');
 		return { ...(await registerInstallTools()) };
@@ -133,6 +198,7 @@ export const STEP_RUNS: {
 		const { verifyDevServe } = await import('./dev_serve.ts');
 		const result = await verifyDevServe({ rootPassword: inputs.rootPassword ?? '' });
 		if (!result.served) {
+			// lazy:cold this table loads before the configuration does; only the running step needs it
 			const { refuseInstall } = await import('./refuse.ts');
 			// The cause, named; the install is sealed by now, so --resume runs the check again
 			// (its remedies name the written .env: the sealed plan's answers are fixed).

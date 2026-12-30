@@ -16,15 +16,17 @@
 
 import { chmodSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { PHP_KEY_ALIASES } from '../../config/env.ts';
+import { formatEnvValue, PHP_KEY_ALIASES } from '../../config/env.ts';
 import { DedaloError } from '../errors/index.ts';
 import { DirectoryBarrier, syncCreatedLevels, writeFileDurably } from '../files/durable.ts';
 import { setServerState } from '../resolve/server_state.ts';
+import { configCarried } from './existing_project.ts';
 import { buildInstallPlan } from './install_plan.ts';
 import { resolvePlanCatalog } from './ontology_catalog.ts';
 import type { HierarchyDependency, OntologyCatalog } from './ontology_choice.ts';
 import { installPrivateDir, SAMPLE_ENV_PATH } from './paths.ts';
 import { readPriorEnv } from './prior_env.ts';
+import type { ProjectConfig } from './project_config.ts';
 import { refuseInstall, refuseInstallOnFailure } from './refuse.ts';
 import { assertStateInPrivateDir } from './state_path_guard.ts';
 
@@ -148,6 +150,8 @@ function renderPlanEnvLines(plan: InstallPlan): string[] {
 
 /** One `KEY=value` line: a RAW entry verbatim, every other value quoted. */
 function renderEnvEntry(item: InstallPlan['env'][number]['entries'][number]): string {
+	// A carried value can hold anything a .env line can: written so that it reads back exactly.
+	if (item.carried === true) return `${item.key}=${formatEnvValue(item.value)}`;
 	return `${item.key}=${item.raw ? item.value : envQuote(item.value)}`;
 }
 
@@ -190,6 +194,17 @@ function writeEnvFileDurably(body: string): void {
 	}
 }
 
+/** Refuse, before any write, a plan no working .env can be written from. */
+function refuseUnusablePlan(plan: InstallPlan, projectConfig: ProjectConfig | undefined): void {
+	// Its entity and languages are nowhere else: an .env without them could not start.
+	if (configCarried(plan.answers) && projectConfig === undefined) {
+		refuseInstall('install.invalid_input', "the project's own settings were not read");
+	}
+	if (plan.errors.length > 0) {
+		refuseInstall('install.invalid_input', `Install answers invalid: ${plan.errors.join('; ')}`);
+	}
+}
+
 /** Write ../private/.env + state from the installer's answers. */
 /*
  * COVERAGE-EXEMPT (coverage plan §5.2; reason registered in
@@ -202,7 +217,7 @@ function writeEnvFileDurably(body: string): void {
  */
 export async function persistConfig(
 	o: Record<string, unknown>,
-	options: { ontologyCatalog?: OntologyCatalog } = {},
+	options: { ontologyCatalog?: OntologyCatalog; projectConfig?: ProjectConfig } = {},
 ): Promise<PersistConfigResult> {
 	// B14 at the DOOR, before any write: .env goes to installPrivateDir(), the
 	// install status to statePath(). Redirecting only the first would mark the
@@ -230,10 +245,9 @@ export async function persistConfig(
 	// its declared dependencies decides ACTIVE_ONTOLOGY_TLDS. A source that cannot
 	// be read refuses here too, before any write.
 	const ontologyCatalog = await planCatalog(o, prior, options.ontologyCatalog);
-	const plan = buildInstallPlan(o, { priorEnv: prior, ontologyCatalog });
-	if (plan.errors.length > 0) {
-		refuseInstall('install.invalid_input', `Install answers invalid: ${plan.errors.join('; ')}`);
-	}
+	const { projectConfig } = options;
+	const plan = buildInstallPlan(o, { priorEnv: prior, ontologyCatalog, projectConfig });
+	refuseUnusablePlan(plan, projectConfig);
 
 	// Rendered with the plan's canonical key names. A RAW
 	// entry (the JSON-shaped lang and server-list keys) is written verbatim —

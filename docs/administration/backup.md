@@ -265,6 +265,10 @@ The engine's restore door does the whole procedure in the right order, refuses
 at the first thing that is wrong, and leaves your database exactly as it was
 whenever it refuses.
 
+To restore a backup on a **new** server, where Dédalo is not installed yet, give the
+file to the installer: [An existing project](../install/installer_reference.md#an-existing-project).
+The procedure below is for a server that already runs Dédalo.
+
 You need shell access to the server with administration privileges, and the
 database user Dédalo connects with needs the `CREATEDB` privilege (the door
 builds the restored database beside the current one and swaps them by name):

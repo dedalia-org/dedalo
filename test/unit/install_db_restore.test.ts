@@ -36,7 +36,7 @@ import { installFinish } from '../../src/core/install/finish.ts';
 import { SEED_DUMP_PATH } from '../../src/core/install/paths.ts';
 import type { DbConnDescriptor } from '../../src/core/install/pg_exec.ts';
 import { runPsql } from '../../src/core/install/pg_exec.ts';
-import { setRootPassword } from '../../src/core/install/root_pw.ts';
+import { rootPasswordState, setRootPassword } from '../../src/core/install/root_pw.ts';
 import { CORE_ONTOLOGY_TLDS } from '../../src/core/ontology/core_tlds.ts';
 import { sweepOrphanScratchDatabases } from '../helpers/scratch_database.ts';
 
@@ -171,6 +171,63 @@ describe('db_restore + set_root_pw (P3, load-bearing)', () => {
 		expect((error as { code: string }).code).toBe('install.state_conflict');
 		expect((error as Error).message).toContain('already set');
 	});
+
+	test.if(canCreate)(
+		`install_finish refuses no root user, no password and a v6 value; set_root_pw replaces only an empty one${canCreate ? '' : ' — SKIPPED: the admin role cannot CREATE DATABASE'}`,
+		async () => {
+			expect(available, 'the scratch databases were created').toBe(true);
+			const moveRoot = async (from: number, to: number): Promise<void> => {
+				const moved = await runPsql(scratch, [
+					'-tAc',
+					`UPDATE matrix_users SET section_id = ${to} WHERE section_id = ${from} RETURNING section_id`,
+				]);
+				expect(moved.stdout).toContain(String(to));
+			};
+			const sealError = async (): Promise<string> =>
+				installFinish(scratch).then(
+					() => 'SEALED',
+					(caught: unknown) => (caught as Error).message,
+				);
+			const store = async (value: string): Promise<void> => {
+				const written = await runPsql(scratch, [
+					'-c',
+					`UPDATE matrix_users SET string = jsonb_set(string, '{dd133,0,value}', to_jsonb('${value}'::text)) WHERE section_id = -1`,
+				]);
+				expect(written.exitCode).toBe(0);
+			};
+			const read = await runPsql(scratch, [
+				'-tAc',
+				"SELECT string->'dd133'->0->>'value' FROM matrix_users WHERE section_id = -1",
+			]);
+			const hash = read.stdout.trim();
+			try {
+				await store('dGhpcyBpcyBhIHY2IHZhbHVl');
+				expect(await rootPasswordState(scratch)).toBe('legacy');
+				expect(await sealError()).toContain('not an Argon2 hash');
+				const refused = await setRootPassword('Another-Root-9', scratch).then(
+					() => 'SET',
+					(caught: unknown) => (caught as Error).message,
+				);
+				expect(refused).toContain('already set');
+				await store('');
+				expect(await rootPasswordState(scratch)).toBe('empty');
+				expect(await sealError()).toContain('root password is not set');
+				// an entry that holds no value is no password: it may be set
+				expect((await setRootPassword('Another-Root-9', scratch)).ok).toBe(true);
+				expect(await rootPasswordState(scratch)).toBe('set');
+				await moveRoot(-1, -99);
+				try {
+					expect(await rootPasswordState(scratch)).toBe('missing');
+					expect(await sealError()).toContain('root user not found');
+				} finally {
+					await moveRoot(-99, -1);
+				}
+			} finally {
+				await store(hash);
+			}
+			expect(await rootPasswordState(scratch)).toBe('set');
+		},
+	);
 
 	test('install_finish seals only after root + password exist', async () => {
 		if (!available) return;

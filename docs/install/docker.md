@@ -165,7 +165,7 @@ Choose **Docker** on the first screen (`--plain` asks the same questions one per
 | **Image** | where the image comes from: an **official** Dédalo registry (verified with `cosign`), a registry of your **own**, or a local **build** from this checkout's last commit. The official image is the one of the installer's **own release** — `7.0.1`, or `7.0.0-beta.7` for a prerelease; a development build has none: its Official and **Build** images are refused, and **Custom** is preselected. **Image version** is the image tag: leave it empty for the installer's own release — the only one accepted. See [where the image comes from](#choose-where-the-image-comes-from) |
 | **TLS & address** | the public address, and the certificate: **Let's Encrypt** (with its email), a **local certificate authority** (with the other addresses staff type), or your institution's **files** |
 | **Containers** | the published HTTP and HTTPS ports (`80` and `443`) |
-| **Identity** | the institution's short code and full name, the install fingerprint (**Information** and **Info key** — keep the defaults unless you are moving a v6 installation), the locale and the time zone |
+| **Identity** | the institution's short code and full name, the install fingerprint (**Information** and **Info key** — keep the defaults), the locale and the time zone |
 | **Ontologies** | the update servers (the official Dédalo servers, or none for an air-gapped install), an optional local ontology package, and the domain ontologies (Oral history, `oh`, built in) |
 | **Thesauri**, **Languages** | the declared thesauri (created empty: only `lg` and the country toponymies carry terms), the languages |
 | **Publication**, **Mail** | optional MariaDB publication target and SMTP relay — tested inside the container during the install |
@@ -175,6 +175,21 @@ Choose **Docker** on the first screen (`--plain` asks the same questions one per
 The database name and user (`dedalo`), the media root and the socket are fixed by the stack. The database password is **generated** during the install and never shown. The screens do not ask the media access mode: the stack takes its default (`publication`). A headless run can set it with `--media-access-mode`; later, set `DEDALO_MEDIA_ACCESS_MODE` in `.dedalo.env` and recreate the `dedalo` service (a stack installed by an earlier release first runs an image update, which renders its nginx site again: [the site follows the image](#3-the-engine-writes-the-media-rules-nginx-reads-them)).
 
 At the Review, nothing has changed yet. It lists the answers, the steps and **every command each step will run**. Type `yes` to install, or `write <path>` to save the answers as an answers file (no secret in it) for `sh install.sh --answers <file>` later. A run from an answers file is headless and asks nothing, so it takes the `root` password from the environment (`DEDALO_INSTALL_ROOT_PASSWORD`) or from standard input (`--secrets-stdin`, one JSON object) — see [Secrets](installer_reference.md#secrets).
+
+### An existing project {#an-existing-project}
+
+To move a project that already has a v7 database into the stack, choose **Existing project** on the first screen, or give `--project existing`, and name its **backup file** ([An existing project](installer_reference.md#an-existing-project)). The installer copies the backup into the stack's private volume for the restore and removes that copy afterwards; it needs room for the copy and for the restored database.
+
+The media lives in the volume `dedalo_media`. Copy it in **before** you run the installer, as the account of the containers (uid and gid `1000`):
+
+```shell
+docker run --rm -v dedalo_media:/media -v /path/to/the/media:/from:ro alpine \
+  sh -c 'cp -a /from/. /media/ && chown -R 1000:1000 /media && chmod -R u+rwX,g+rX /media'
+```
+
+`/path/to/the/media` is the folder that holds `image/`, `av/`, `pdf/`, `svg/` and `3d/`. The command changes only the copy. Without the media the installer stops before it restores anything and prints this command; run it, then `--resume`. If the project has no media, give `--project-no-media`.
+
+`--abort` keeps the volume `dedalo_media`, and `dedalo_pgdata` too unless the database in it is empty. A new install is refused while `dedalo_pgdata` is there. To install again, keep the backup file, delete that volume alone (`docker volume rm dedalo_pgdata`) and restore the backup again. Never use `down -v` for this: it deletes the media too.
 
 ## What the installer writes
 

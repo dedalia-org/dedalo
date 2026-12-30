@@ -62,6 +62,7 @@
  * host_preflight, never changed.
  */
 
+import { mediaInPlace } from '../../existing_project.ts';
 import type {
 	ExecCommand,
 	HostCommand,
@@ -568,6 +569,15 @@ export const host_selinux: HostStepDefinition = {
 		selinuxApplies(ctx) ? withHostTemplateLock(ctx, () => undoSelinux(ctx)) : undoSelinux(ctx),
 };
 
+/** The project's media stays: it gets back the labels it has without this install's rule (one of `removed`). */
+function mediaRelabel(ctx: HostPlanCtx, removed: readonly string[]): HostCommand[] {
+	if (!mediaInPlace(ctx.answers)) return [];
+	const path = ctx.paths.media;
+	return fcontextRules(ctx)
+		.filter((rule) => rule.path === path && removed.includes(rule.spec))
+		.map((rule) => ({ ...relabelCommand(ctx, { ...rule, path }), okExit: [0, 1] }));
+}
+
 /** host_selinux's undo (under the template lock). */
 async function undoSelinux(ctx: HostCtx): Promise<string> {
 	// Claimed BEFORE `semanage -a` ran (kill-safety), so a claim may name a rule
@@ -582,6 +592,7 @@ async function undoSelinux(ctx: HostCtx): Promise<string> {
 			okExit: [0, 1],
 		}),
 	);
+	commands.push(...mediaRelabel(ctx, added));
 	updateEntry(ctx.fs, ctx.paths, { selinux_module: false });
 	const shared = otherEntries(ctx.fs, ctx.paths).some((entry) => entry.selinux_module);
 	if (ctx.created.selinux_module && !shared) {

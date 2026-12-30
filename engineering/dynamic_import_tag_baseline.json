@@ -98,10 +98,10 @@
 		"src/core/install/hierarchy_reset_debt.ts": 1,
 		"src/core/install/host/review.ts": 2,
 		"src/core/install/install_probe.ts": 1,
-		"src/core/install/probes.ts": 32,
+		"src/core/install/probes.ts": 30,
 		"src/core/install/register_tools.ts": 1,
 		"src/core/install/seed_build_download.ts": 1,
-		"src/core/install/step_runs.ts": 19,
+		"src/core/install/step_runs.ts": 17,
 		"src/core/install/steps.ts": 22,
 		"src/core/install/tui_loader.ts": 1,
 		"src/core/media/component_emit.ts": 9,
@@ -257,7 +257,7 @@
 	},
 	"summary": {
 		"files": 252,
-		"total": 1287
+		"total": 1283
 	},
 	"fingerprints": {
 		"src/ai/mcp/activity.ts": ["13113fa528ef"],
@@ -833,7 +833,6 @@
 			"7fa2c0ca6e9d",
 			"7fb54902cd91",
 			"8846f7aba70c",
-			"8f22fad18aa6",
 			"980639138002",
 			"9c45506cae90",
 			"a547f9ae46fd",
@@ -845,7 +844,6 @@
 			"ac0e0a9358a5",
 			"b77b60140e51",
 			"bcaa785a8f2f",
-			"c6dca79eb988",
 			"d3d800ae3944",
 			"d8ec764d5089",
 			"da9623212e96",
@@ -856,7 +854,6 @@
 		"src/core/install/step_runs.ts": [
 			"0215757436ee",
 			"050321ac2db1",
-			"05c14da8137f",
 			"23214c0b83bc",
 			"2c28a93f0802",
 			"3e3797c97c39",
@@ -871,7 +868,6 @@
 			"984bb35f34bb",
 			"ac9d4637f80a",
 			"c07c54169e96",
-			"e1f2c7124445",
 			"f60f63496a4a"
 		],
 		"src/core/install/steps.ts": [

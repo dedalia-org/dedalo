@@ -1179,7 +1179,11 @@ function describeVerdict(verdict: BackupVerdict): string {
  * or when the directory fsync failed (the bytes keep the final name, but the
  * promotion is not reported done).
  */
-function promoteArtifact(source: string, finalPath: string, verdict: BackupVerdict): boolean {
+export function promoteArtifact(
+	source: string,
+	finalPath: string,
+	verdict: BackupVerdict,
+): boolean {
 	const proven = verdict.reason === 'verified_deep';
 	const sidecar = verificationSidecarPath(finalPath);
 	const barrier = new DirectoryBarrier();
@@ -1676,7 +1680,7 @@ function inheritedEnvironment(): Record<string, string> {
  *   gettext ignores LANGUAGE — so the words are the ones the lists were measured on.
  * - NO PGPASSWORD: every mode used here reads a file, never a database.
  */
-function pgRestoreEnvironment(): Record<string, string> {
+export function pgRestoreEnvironment(): Record<string, string> {
 	const { PGPASSWORD: _credential, LANGUAGE: _languages, ...env } = inheritedEnvironment();
 	return { ...env, LC_ALL: 'C', LC_MESSAGES: 'C', LANG: 'C' };
 }

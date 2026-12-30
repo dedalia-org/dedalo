@@ -39,6 +39,7 @@
  */
 
 import { emit } from '../../../log/emit.ts';
+import { configCarried, engineStepsSummary, existingProject } from '../../existing_project.ts';
 import { HOST_ONLY_ANSWER_KEYS, type InstallAnswers } from '../../install_plan.ts';
 import type { SecretKey } from '../../run_files_core.ts';
 import {
@@ -49,8 +50,55 @@ import {
 	type HostStepDefinition,
 } from '../contract.ts';
 import { requestOf, succeeded } from '../execute.ts';
+import {
+	backupHandedOver,
+	dropStagedBackup,
+	PROJECT_ENGINE_TIMEOUT_MS,
+	STAGED_BACKUP,
+	stageBackup,
+} from '../project_files.ts';
 import { hostRefuse } from '../refuse.ts';
-import { confirmFlags, ran } from './common.ts';
+import { confirmFlags, exec, ran } from './common.ts';
+
+const stagedPath = (ctx: HostPlanCtx): string => `${ctx.paths.privateDir}/${STAGED_BACKUP}`;
+
+/** Copy the project's backup into the instance's private folder, as its user ([]: none to copy). */
+function stageCommands(ctx: HostPlanCtx): ExecCommand[] {
+	if (!backupHandedOver(ctx.answers)) return [];
+	const path = stagedPath(ctx);
+	const part = `${path}.part`;
+	return [
+		// Made closed first: the copy holds every record of the project.
+		exec(ctx, 'install', ['-m', '600', '/dev/null', part], 'make the copy, closed to others', {
+			as: 'instance',
+		}),
+		exec(
+			ctx,
+			'dd',
+			[`of=${part}`, 'bs=1M', 'conv=notrunc', 'status=none'],
+			"copy the project's backup in",
+			{
+				as: 'instance',
+				stdin: { file: ctx.answers.project_backup },
+				timeoutMs: PROJECT_ENGINE_TIMEOUT_MS,
+			},
+		),
+		exec(ctx, 'mv', ['-f', '--', part, path], 'give the copy its name', { as: 'instance' }),
+	];
+}
+
+function dropCommand(ctx: HostPlanCtx): ExecCommand {
+	const path = stagedPath(ctx);
+	return exec(ctx, 'rm', ['-f', '--', path, `${path}.part`], 'remove the copy of the backup', {
+		as: 'instance',
+	});
+}
+
+/** Every command of the step, in order: what the Review lists and the run executes. */
+function engineCommands(ctx: HostPlanCtx): ExecCommand[] {
+	const staged = stageCommands(ctx);
+	return [...staged, engineCommand(ctx), ...(staged.length === 0 ? [] : [dropCommand(ctx)])];
+}
 
 /**
  * The engine child's answers: the host's minus the host-only keys (critique
@@ -67,6 +115,8 @@ export function engineAnswers(ctx: HostPlanCtx): Partial<InstallAnswers> {
 		pg_bin_path: ctx.row.pgBinDir,
 		// The units' backup dir: the engine writes DEDALO_BACKUP_DIR=<it>/db (C3-55).
 		backup_dir: ctx.answers.backup_dir,
+		// The child's own copy: the operator's folder may be closed to it (project_files.ts).
+		...(backupHandedOver(ctx.answers) ? { project_backup: stagedPath(ctx) } : {}),
 	} as Partial<InstallAnswers>;
 }
 
@@ -99,8 +149,10 @@ export function engineCommand(ctx: HostPlanCtx, resume = false): ExecCommand {
 			stdin: {
 				secrets: engineSecretKeys(ctx.plan.answers),
 				with: { schema: 'dedalo.install.request/1', answers: engineAnswers(ctx) },
+				...(configCarried(ctx.answers) ? { settings: true as const } : {}),
 			},
 			pdeathsig: true,
+			...(existingProject(ctx.answers) ? { timeoutMs: PROJECT_ENGINE_TIMEOUT_MS } : {}),
 		},
 	);
 }
@@ -114,6 +166,8 @@ export interface EngineStatus {
 	needs?: string[];
 	/** A LIVE process holding the child's install lock (C3-29), or null. */
 	running?: { pid: number; started_at: string } | null;
+	/** The project's backup is in the database already: its copy is not needed again. */
+	restored?: boolean;
 }
 
 /** Ask the child for its record (null: it could not answer). */
@@ -339,8 +393,13 @@ export function refuseLiveChild(status: EngineStatus | null, where: string): voi
 async function runEngine(ctx: HostCtx) {
 	const status = await engineStatus(ctx);
 	refuseLiveChild(status, ` as ${ctx.paths.user}`);
-	if (status?.outcome === 'complete') return ran('engine install already complete');
-	const command = engineCommand(ctx, status?.exists === true);
+	if (status?.outcome === 'complete') {
+		await dropStagedBackup(ctx, dropCommand(ctx));
+		return ran('engine install already complete');
+	}
+	const resumed = status?.exists === true;
+	await stageBackup(ctx, { stage: stageCommands(ctx), drop: dropCommand(ctx) }, status);
+	const command = engineCommand(ctx, resumed);
 	const report = childReport();
 	const result = await ctx.runner.run({
 		...requestOf(command, ctx),
@@ -357,6 +416,7 @@ async function runEngine(ctx: HostCtx) {
 			),
 		);
 	}
+	await dropStagedBackup(ctx, dropCommand(ctx));
 	return ran('engine steps complete');
 }
 
@@ -378,7 +438,10 @@ export function abortRequest(
 /** The child's own --abort (events as JSON lines: no sentence of its own leaks into the host's). */
 async function undoEngine(ctx: HostCtx): Promise<string> {
 	const status = await engineStatus(ctx);
-	if (status === null || !status.exists) return 'no engine record';
+	if (status === null || !status.exists) {
+		await dropStagedBackup(ctx, dropCommand(ctx));
+		return 'no engine record';
+	}
 	refuseLiveChild(status, ` as ${ctx.paths.user}`);
 	const command = childCommand(
 		ctx,
@@ -389,6 +452,8 @@ async function undoEngine(ctx: HostCtx): Promise<string> {
 			stdin: {
 				secrets: ['db_password'],
 				with: abortRequest(engineAnswers(ctx), ctx.created.served),
+				// Its configuration does not start without them until they are in its .env.
+				...(configCarried(ctx.answers) ? { settings: true as const } : {}),
 			},
 			pdeathsig: true,
 		},
@@ -409,6 +474,7 @@ async function undoEngine(ctx: HostCtx): Promise<string> {
 			),
 		);
 	}
+	await dropStagedBackup(ctx, dropCommand(ctx));
 	return 'engine steps undone';
 }
 
@@ -423,9 +489,18 @@ export const host_engine: HostStepDefinition = {
 	id: 'host_engine',
 	privilege: 'root',
 	kind: 'action',
-	needs: ['root_password', 'mysql_password', 'smtp_pass', 'db_password'],
-	label: () => 'the engine steps (seed, ontologies, thesauri, tools, root), as the instance user',
-	commands: (ctx) => [engineCommand(ctx)],
+	needs: [
+		'root_password',
+		'mysql_password',
+		'smtp_pass',
+		'db_password',
+		'v6_information',
+		'v6_info_key',
+	],
+	label: (plan) => `the engine steps (${engineStepsSummary(plan.answers)}), as the instance user`,
+	commands: engineCommands,
+	// Run again when it was cut short: a finished engine answers so, and its copy of the backup goes.
+	neverAdopt: ({ answers }) => backupHandedOver(answers),
 	verify: async (ctx) => {
 		const status = await engineStatus(ctx);
 		return status?.outcome === 'complete'

@@ -90,6 +90,9 @@ export type Binary =
 	| 'id'
 	| 'pgrep'
 	| 'tar'
+	/** The existing project's backup, written by its service user (project_files.ts). */
+	| 'dd'
+	| 'mv'
 	| 'git'
 	| 'curl'
 	| 'ss'
@@ -242,6 +245,8 @@ const SHARED_BINARIES = {
 	unzip: '/usr/bin/unzip',
 	chown: '/usr/bin/chown',
 	rm: '/usr/bin/rm',
+	dd: '/usr/bin/dd',
+	mv: '/usr/bin/mv',
 	install: '/usr/bin/install',
 	cmp: '/usr/bin/cmp',
 	setpriv: '/usr/bin/setpriv',

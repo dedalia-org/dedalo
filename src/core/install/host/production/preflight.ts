@@ -39,7 +39,9 @@
  */
 
 import { bootstrapMention } from '../../../../config/units_refresh_command.ts';
+import { mediaInPlace, takeKeptDatabase } from '../../existing_project.ts';
 import { sameOrInside } from '../../install_validation.ts';
+import { mediaMissing } from '../../project_media.ts';
 import type { HostCtx, HostPlanCtx, HostRunResult, HostStepDefinition } from '../contract.ts';
 import { gatherHostFacts, type HostFacts } from '../facts.ts';
 import { type FirewallVerdict, firewallVerdict } from '../firewall.ts';
@@ -52,6 +54,7 @@ import {
 	unsupportedOsSentence,
 	versionAtLeast,
 } from '../os_support.ts';
+import { backupFileProblems, freeBytesAt } from '../project_files.ts';
 import { hostRefuse } from '../refuse.ts';
 import {
 	apacheModuleCommand,
@@ -145,10 +148,14 @@ function databaseProblems(ctx: HostPlanCtx): string[] {
 	);
 	return [
 		...(facts.dbExists === true
-			? [`database ${answers.db_database} already exists (--db-mode existing uses it as it is)`]
+			? [
+					`database ${answers.db_database} already exists — choose another name, or use it with --db-mode existing only if it is EMPTY; if it holds a Dédalo project, keep it and install it with --project existing ${takeKeptDatabase(answers)} (docs/install/installer_reference.md#an-existing-project)`,
+				]
 			: []),
 		...(facts.roleExists === true
-			? [`role ${answers.db_username} already exists (--db-mode existing uses it as it is)`]
+			? [
+					`role ${answers.db_username} already exists — choose another service user, or use this role and an EMPTY database with --db-mode existing`,
+				]
 			: []),
 		...(other === undefined
 			? []
@@ -454,6 +461,17 @@ interface PreflightVerdict {
 	warnings: string[];
 }
 
+/** An existing project: its backup can be handed over, and its media is in place. */
+function projectProblems(ctx: HostCtx): string[] {
+	const { answers, paths } = ctx;
+	const media = mediaInPlace(answers) ? mediaMissing(ctx.fs.real(paths.media)) : null;
+	return [
+		...backupFileProblems(answers, freeBytesAt(ctx.fs.real(paths.privateDir))),
+		// Whether the service user can use it is asked as that user, by the engine's own check.
+		...(media === null ? [] : [media]),
+	];
+}
+
 /** Measure the host and judge it — read-only: nothing is written, nothing recorded. */
 async function evaluate(ctx: HostCtx): Promise<PreflightVerdict> {
 	const facts = await measure(ctx);
@@ -483,6 +501,7 @@ async function evaluate(ctx: HostCtx): Promise<PreflightVerdict> {
 		...dirProblems({ ...ctx, ...planCtx }),
 		...servedProblems({ ...ctx, ...planCtx }),
 		...ontologySourceAccessProblems({ ...ctx, ...planCtx }),
+		...projectProblems({ ...ctx, ...planCtx }),
 		...tls.problems,
 	];
 	return { facts, planCtx, problems: [...new Set(problems)], warnings: tls.warnings };

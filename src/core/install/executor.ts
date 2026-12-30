@@ -63,10 +63,13 @@ import { isDedaloError } from '../errors/index.ts';
 import { removeFileDurably } from '../files/durable.ts';
 import { divertRetiredPropertyNotices } from '../ontology/retired_property_notice.ts';
 import { getServerState } from '../resolve/server_state.ts';
+import type { LegacyKeyMaterial } from '../security/legacy_password.ts';
 import { DEDALO_DATA_VERSION, formatVersion } from '../update/version.ts';
 import type { InstallLockHandle, TargetDatabaseState } from './db_restore.ts';
 import type { DevCertificatePlan } from './dev_certificate.ts';
 import type { DevListenerPlan } from './dev_listener.ts';
+import { existingProject, projectInPlace } from './existing_project.ts';
+import type { ProjectTargetVerdict } from './existing_target.ts';
 import { freshTargetProblems } from './fresh_target.ts';
 import {
 	type InstallAnswers,
@@ -79,6 +82,8 @@ import { engineRecordSentence, recordDatabase, SEALED_PRIVATE_DIR } from './inst
 import type { OntologyCatalog } from './ontology_choice.ts';
 import { devTlsDir, installPrivateDir } from './paths.ts';
 import { trackPsqlChildren } from './pg_exec.ts';
+import { type ProjectConfig, redactedValues } from './project_config.ts';
+import { projectBackupName, projectBackupPath } from './project_database.ts';
 import { refuseInstall, runFailureSentence } from './refuse.ts';
 import type { RunIo } from './run_events.ts';
 import {
@@ -113,7 +118,6 @@ import {
 // B14 — one private dir for .env and the state file (the same guard persistConfig runs).
 import { statePathOutsidePrivateDir } from './state_path_guard.ts';
 import {
-	ABORT_AND_START_AGAIN,
 	ALREADY_COMPLETE_LINE,
 	advanceStep,
 	emit,
@@ -129,6 +133,7 @@ import {
 	redactConsole,
 	runStarted,
 	say,
+	startAgainAdvice,
 	stopChildren,
 	warnLine,
 } from './step_loop.ts';
@@ -157,6 +162,8 @@ export type ExecutorIo = RunIo;
 export interface ExecutorHost {
 	initTest(): Promise<{ ok: boolean; errors: string[] }>;
 	inspectDatabase(): Promise<TargetDatabaseState>;
+	/** Can this release take over the project already in the database (existing_target.ts)? Never writes. */
+	projectVerdict(): Promise<ProjectTargetVerdict>;
 	/** The server-side one-install-per-database lock; null = another session holds it. */
 	holdDatabaseLock(): Promise<InstallLockHandle | null>;
 	/** The directories check_directories manages. */
@@ -205,6 +212,12 @@ export interface ExecutorRequest {
 	givenKeys?: readonly string[];
 	secrets: Secrets;
 	ontologyCatalog?: OntologyCatalog;
+	/** An existing project's own settings (project_config.ts): a run whose steps still need them. */
+	projectConfig?: ProjectConfig;
+	/** resume/abort: what the .env this install wrote holds and no line may show. */
+	credentials?: readonly string[];
+	/** The entity's name: v6 often used it as a password seed, and it is no secret. */
+	entity?: string;
 	/** abort: must equal the plan's db_database once the seed started. */
 	confirmDatabase?: string;
 	/**
@@ -246,6 +259,10 @@ const SECRET_SOURCE: Readonly<Record<SecretKey, string>> = Object.freeze({
 		'SMTP password (DEDALO_INSTALL_SMTP_PASSWORD, --secrets-stdin, or typed at the prompt)',
 	root_password:
 		'root password (DEDALO_INSTALL_ROOT_PASSWORD, --secrets-stdin, or typed at the prompt)',
+	v6_information:
+		'v6 DEDALO_INFORMATION (DEDALO_INSTALL_V6_INFORMATION, --secrets-stdin, or typed at the prompt)',
+	v6_info_key:
+		'v6 DEDALO_INFO_KEY (DEDALO_INSTALL_V6_INFO_KEY, --secrets-stdin, or typed at the prompt)',
 });
 
 /** The command prefix that reaches the same private dir. */
@@ -254,29 +271,32 @@ function commandPrefix(): string {
 	return `${dir === '' ? '' : `DEDALO_INSTALL_PRIVATE_DIR=${dir} `}bun run scripts/install.ts`;
 }
 
+function neededAgain(needed: readonly SecretKey[]): string[] {
+	if (needed.length === 0) return [];
+	return [`    secrets needed again: ${needed.map((key) => SECRET_SOURCE[key]).join('; ')}`];
+}
+
 /** The lines that tell the operator how to resume or undo (the failure hint). */
 export function resumeHint(
 	plan: PlanFile,
 	state: InstallState,
 	needed: readonly SecretKey[],
 ): string[] {
-	const secretsLine =
-		needed.length === 0
-			? []
-			: [`    secrets needed again: ${needed.map((key) => SECRET_SOURCE[key]).join('; ')}`];
 	const db = String(plan.answers.db_database ?? '<db>');
 	// A step after the seal (the developer route's verify_dev_server) fails on a
 	// SEALED install, which --abort refuses (SEALED_REFUSAL): offering it there
 	// points the operator at a command that cannot work. An engine-only child's
 	// host may still attest an unserved seal (assertUnservedSeal), so it keeps it.
-	const sealed = recordedDone(state, 'install_finish') && plan.answers.engine_only !== true;
+	// An existing project's seal has no such exception.
+	const existing = existingProject(plan.answers);
+	const sealed =
+		recordedDone(state, 'install_finish') && (existing || plan.answers.engine_only !== true);
+	const undo = existing ? '--abort' : `--abort --confirm-database ${db}`;
 	return [
 		`  Progress saved: ${join(installRunDir(), STATE_FILE)} (plan: ${PLAN_FILE})`,
 		`  Fix the cause, then resume:  ${againWith(plan, '--resume')}`,
-		...secretsLine,
-		...(sealed
-			? []
-			: [`  Or undo this install:        ${againWith(plan, `--abort --confirm-database ${db}`)}`]),
+		...neededAgain(needed),
+		...(sealed ? [] : [`  Or undo this install:        ${againWith(plan, undo)}`]),
 	];
 }
 
@@ -309,6 +329,14 @@ export function engineHost(appName: string): ExecutorHost {
 			const { inspectTargetDatabase } = await import('./db_restore.ts');
 			const { connFromConfig } = await import('./pg_exec.ts');
 			return inspectTargetDatabase(connFromConfig(), appName);
+		},
+		projectVerdict: async () => {
+			// lazy:cold only an existing project's install measures its database
+			const { inspectProjectDatabase, projectTargetVerdict } = await import('./existing_target.ts');
+			// lazy:cold config.db freezes on first load: only after the install's boot environment
+			const { connFromConfig } = await import('./pg_exec.ts');
+			const conn = connFromConfig();
+			return projectTargetVerdict(conn.database, await inspectProjectDatabase(conn, appName));
 		},
 		holdDatabaseLock: async () => {
 			const { holdInstallLock } = await import('./db_restore.ts');
@@ -384,6 +412,12 @@ function verifyContext(ctx: RunContext): VerifyContext {
 	return { plan: ctx.plan as PlanFile, state: ctx.state as InstallState, secrets: ctx.secrets };
 }
 
+/** The two v6 values as given, or null (the two are used together). */
+function givenLegacyKey(secrets: Secrets): LegacyKeyMaterial | null {
+	const { v6_information: information = '', v6_info_key: infoKey = '' } = secrets;
+	return information === '' || infoKey === '' ? null : { information, infoKey };
+}
+
 /** The inputs every executor step runs with. */
 function stepInputs(ctx: RunContext): InstallStepInputs {
 	const plan = ctx.plan as PlanFile;
@@ -402,11 +436,20 @@ function stepInputs(ctx: RunContext): InstallStepInputs {
 		actorUserId: -1,
 		rootPassword: secrets.root_password,
 		installId: (ctx.state as InstallState).install_id,
+		projectBackup: (ctx.state as InstallState).created.project_backup,
+		projectConfig: ctx.request.projectConfig,
+		legacyKey: ctx.request.projectConfig?.legacyKey ?? givenLegacyKey(secrets),
 	};
 }
 
 /** The intent each step writes BEFORE its work (B13): what --abort must clean even without a checkpoint. */
-const INTENT: Partial<Record<InstallStepId, (created: InstallState['created']) => void>> = {
+const INTENT: Partial<
+	Record<InstallStepId, (created: InstallState['created'], plan: PlanFile) => void>
+> = {
+	// Named once: a retry replaces its own unfinished file, and the name is told at the end.
+	backup_project_database: (created, plan) => {
+		created.project_backup ??= projectBackupName(String(plan.answers.db_database ?? ''));
+	},
 	install_db_from_default_file: (created) => {
 		created.seed_started = true;
 	},
@@ -597,8 +640,19 @@ async function assertMachineReady(ctx: RunContext): Promise<void> {
 	refuseIf(!init.ok, 'install.step_failed', () => `pre-flight: ${init.errors.join('; ')}`);
 }
 
-/** Reach the target, lock it, and prove it empty UNDER the lock (two installs cannot both see it empty). */
-async function claimEmptyDatabase(ctx: RunContext, db: string): Promise<TargetDatabaseState> {
+/** An existing project in place must be usable, and nobody else on it (existing_target.ts). */
+async function assertUsableProject(ctx: RunContext): Promise<void> {
+	const { problems, notes } = await ctx.host.projectVerdict();
+	refuseIf(problems.length > 0, 'install.state_conflict', () => problems.join('; '));
+	for (const note of notes) say(ctx, `  ${note}`);
+}
+
+/**
+ * Reach the target and lock it, then UNDER the lock prove it empty (two installs
+ * cannot both see it empty) — or, for a project already in it, usable.
+ */
+async function claimDatabase(ctx: RunContext, plan: PlanFile): Promise<TargetDatabaseState> {
+	const db = String(plan.answers.db_database ?? '');
 	const reachable = await ctx.host.inspectDatabase();
 	refuseIf(
 		!reachable.reachable,
@@ -608,7 +662,8 @@ async function claimEmptyDatabase(ctx: RunContext, db: string): Promise<TargetDa
 	refuseIf(!reachable.exists, 'install.state_conflict', () => `database '${db}' must exist first`);
 	await lockDatabase(ctx, db);
 	const target = await ctx.host.inspectDatabase();
-	assertFreshTarget(db, target);
+	if (projectInPlace(plan.answers)) await assertUsableProject(ctx);
+	else assertFreshTarget(db, target);
 	return target;
 }
 
@@ -632,7 +687,7 @@ async function freshPreconditions(ctx: RunContext, plan: PlanFile): Promise<Inst
 	assertNoRecord();
 	await assertMachineReady(ctx);
 	await assertListenerFree(ctx);
-	const target = await claimEmptyDatabase(ctx, String(plan.answers.db_database ?? ''));
+	const target = await claimDatabase(ctx, plan);
 	return freshPreflight(ctx, target);
 }
 
@@ -715,7 +770,7 @@ function assertSameAnswers(ctx: RunContext, plan: PlanFile): void {
 		differing.length > 0,
 		'install.state_conflict',
 		() =>
-			`answers differ from the saved plan: ${differing.join(', ')} — resume takes the saved answers: drop the flags, ${ABORT_AND_START_AGAIN}`,
+			`answers differ from the saved plan: ${differing.join(', ')} — resume takes the saved answers: drop the flags, ${startAgainAdvice(plan.answers)}`,
 	);
 }
 
@@ -728,7 +783,7 @@ function assertSameOntologyDecisions(ctx: RunContext, plan: PlanFile): void {
 		canonicalJson(fresh) !== canonicalJson(ontologyDecisions(plan)),
 		'install.state_conflict',
 		() =>
-			`the ontology source changed since the plan was written — put the source back, then --resume; ${ABORT_AND_START_AGAIN}`,
+			`the ontology source changed since the plan was written — put the source back, then --resume; ${startAgainAdvice(plan.answers)}`,
 	);
 }
 
@@ -786,7 +841,7 @@ function assertSecretsGiven(ctx: RunContext, plan: PlanFile, state: InstallState
 		missing.includes('root_password'),
 		'install.invalid_input',
 		() =>
-			'--resume needs the root password (set_root_pw has not run): DEDALO_INSTALL_ROOT_PASSWORD or --secrets-stdin',
+			`--resume needs the ${existingProject(plan.answers) ? "project's root password" : 'root password (set_root_pw has not run)'}: DEDALO_INSTALL_ROOT_PASSWORD or --secrets-stdin`,
 	);
 	refuseIf(
 		missing.length > 0,
@@ -811,6 +866,10 @@ async function resumeRun(ctx: RunContext): Promise<void> {
 	const db = String(plan.answers.db_database ?? '');
 	await lockDatabase(ctx, db);
 	await assertNoInstallerSessions(ctx, db);
+	// Until it is sealed, an old engine started again would write into the project meanwhile.
+	if (projectInPlace(plan.answers) && !recordedDone(state, 'install_finish')) {
+		await assertUsableProject(ctx);
+	}
 	startRun(ctx, 'resume');
 	saveState(ctx);
 	for (const step of plan.steps) await advanceStep(ctx, step);
@@ -855,6 +914,8 @@ async function lockUntouchedDatabase(ctx: RunContext, db: string): Promise<void>
 		return;
 	}
 	await lockDatabase(ctx, db);
+	// An interrupted restore still on the server is this install's: it ends, nothing lands.
+	await endOrphanSeedRestore(ctx, db, await ctx.host.inspectDatabase());
 }
 
 /** The refusal of every sealed install that is not proven unserved (critique B3). */
@@ -898,6 +959,8 @@ async function assertAbortable(
 ): Promise<void> {
 	// B3: a sealed install is a LIVE install — its database holds real records.
 	if (recordedDone(state, 'install_finish') || ctx.host.installStatus() === 'sealed') {
+		// An existing project held real records before it was sealed: no proof makes it undoable.
+		refuseIf(existingProject(plan.answers), 'install.state_conflict', () => SEALED_REFUSAL);
 		await assertUnservedSeal(ctx, plan, state);
 	}
 	const db = String(plan.answers.db_database ?? '');
@@ -945,6 +1008,9 @@ async function abortRun(ctx: RunContext): Promise<void> {
 		ctx.currentStep = step;
 		const undo = ctx.table[step].undo as NonNullable<InstallStepDefinition['undo']>;
 		const undone = await undo(verifyContext(ctx));
+		// Undone is undone: an --abort cut short here goes on from the next step.
+		recordOf(ctx, step).status = 'pending';
+		saveState(ctx);
 		say(ctx, `  [${step}] ${undone}`);
 		emit(ctx, step, 'undo', { message: undone });
 	}
@@ -976,7 +1042,7 @@ async function verifyLogin(ctx: RunContext): Promise<void> {
 	if (password === '') {
 		say(
 			ctx,
-			'  root login not re-verified (set_root_pw completed in an earlier run; password not re-asked)',
+			`  root login not re-verified (${existingProject(ctx.plan?.answers ?? {}) ? 'checked' : 'set_root_pw completed'} in an earlier run; password not re-asked)`,
 		);
 		return;
 	}
@@ -1013,9 +1079,18 @@ async function finishRun(
 	const clean = await sealStillClean(ctx);
 	await verifyLogin(ctx);
 	if (clean) await recordSeal(ctx);
+	tellProjectBackup(ctx);
 	(ctx.state as InstallState).outcome = 'complete';
 	closeRun(ctx, 'complete');
 	return wasComplete && !ctx.ranAny ? 'already_complete' : 'complete';
+}
+
+/** Where the project's backup is — the operator's to keep or delete. */
+function tellProjectBackup(ctx: RunContext): void {
+	const name = ctx.state?.created.project_backup;
+	if (name !== undefined) {
+		say(ctx, `  the project's backup from before this install: ${projectBackupPath(name)}`);
+	}
 }
 
 /** Close this process's run record with `result` and checkpoint. */
@@ -1148,9 +1223,10 @@ function newContext(
 		state: null,
 		run: null,
 		secrets: { ...request.secrets },
-		redactions: Object.values(request.secrets).filter(
-			(value): value is string => typeof value === 'string',
-		),
+		redactions: [
+			...redactedValues(request.secrets, request.entity, request.projectConfig),
+			...(request.credentials ?? []),
+		],
 		currentStep: null,
 		dbLock: null,
 		runLock: false,
@@ -1164,7 +1240,7 @@ function newContext(
 		},
 		perform: (step) => performEngineStep(ctx, step as InstallStepId),
 		intent: (step) => {
-			INTENT[step as InstallStepId]?.((ctx.state as InstallState).created);
+			INTENT[step as InstallStepId]?.((ctx.state as InstallState).created, ctx.plan as PlanFile);
 		},
 		created: (step) => {
 			CREATED[step as InstallStepId]?.(ctx);

@@ -35,10 +35,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { userInfo } from 'node:os';
 import { join } from 'node:path';
 import { extractDefines } from '../src/config/php_defines.ts';
-import {
-	DEFAULT_INFORMATION,
-	type LegacyKeyMaterial,
-} from '../src/core/security/legacy_password.ts';
+import { type LegacyKeyMaterial, legacyKeyOf } from '../src/core/security/legacy_password.ts';
 
 function fail(message: string): never {
 	console.error(`\n✖ migrate_v6_passwords: ${message}`);
@@ -70,16 +67,7 @@ function keyMaterialFromConfig(
 		.map((p) => ({ path: p, content: readFileSync(p, 'utf8') }));
 	if (files.length === 0) return null;
 
-	const { records } = extractDefines(files);
-	const literal = (name: string): string | null => {
-		const record = records.get(name);
-		return record?.kind === 'literal' && typeof record.value === 'string' ? record.value : null;
-	};
-	const information = literal('DEDALO_INFORMATION') ?? DEFAULT_INFORMATION;
-	// PHP: define('DEDALO_INFO_KEY', DEDALO_ENTITY) — the entity is the usual seed.
-	const infoKey = literal('DEDALO_INFO_KEY') ?? literal('DEDALO_ENTITY');
-	if (infoKey === null) return null;
-	return { information, infoKey };
+	return legacyKeyOf(extractDefines(files).records);
 }
 
 /**

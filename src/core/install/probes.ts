@@ -17,11 +17,15 @@
  * the PLAIN answers so far plus the one secret it needs.
  */
 
-import { accessSync, constants, existsSync, readFileSync } from 'node:fs';
+import { accessSync, constants, existsSync, readFileSync, statfsSync } from 'node:fs';
 import { dirname, isAbsolute, resolve } from 'node:path';
+import { liveProcessEnv } from '../../config/env.ts';
 import { trimEndRegexWhitespace } from '../../config/linear_text.ts';
 import { bootstrapMention } from '../../config/units_refresh_command.ts';
 import type { TargetDatabaseState } from './db_restore.ts';
+import { firstLine } from './display_text.ts';
+import { mediaInPlace, projectInPlace } from './existing_project.ts';
+import type { BackupSpace, ProjectDatabaseState, ProjectTargetVerdict } from './existing_target.ts';
 import type { CatalogProbeResult } from './front_end.ts';
 import { type FirewallFacts, firewallVerdict } from './host/firewall.ts';
 import { osRowOf, parseOsRelease, unsupportedOsSentence } from './host/os_support.ts';
@@ -29,6 +33,7 @@ import type { StackFacts } from './host/stack/facts.ts';
 import { STACK_MACHINE_CHECKS, STACK_MIN_FREE_GIB } from './host/stack/preflight.ts';
 import type { InitTestResult } from './init_test.ts';
 import {
+	type InstallAnswers,
 	type InstallRoute,
 	normalizeInstallAnswers,
 	ontologyServersFor,
@@ -39,6 +44,7 @@ import { INSTANCE_PATTERN } from './install_validation.ts';
 import type { OntologyCatalog } from './ontology_choice.ts';
 import type { PsqlProbe } from './pg_bin.ts';
 import { FIREWALL_ROW_LABEL, type ProbeOutcome, type SystemCheckRow } from './screen_model.ts';
+import { NOTICE_TEXT } from './screen_text.ts';
 import type { InstallServerInfo } from './server_info.ts';
 
 type Answers = Readonly<Record<string, unknown>>;
@@ -690,6 +696,7 @@ export interface DatabaseProbeSeams {
 	connect?: (posted: Record<string, unknown>) => Promise<{
 		can_connect: boolean;
 		db_exists: boolean;
+		refused?: string;
 		msg: string;
 	}>;
 	/** The server's `server_version_num`, or null (default: one psql query). */
@@ -698,11 +705,16 @@ export interface DatabaseProbeSeams {
 	psqlVersion?: () => Promise<string | null>;
 	/** The target's fresh-install state, read-only (default: db_restore.ts inspectTargetDatabase). */
 	inspect?: (posted: Record<string, unknown>) => Promise<TargetDatabaseState>;
+	/** Can this process act as that system user (default: root, and `id` knows it)? */
+	systemUser?: (user: string) => boolean;
+	/** An existing project's own database, read-only (default: existing_target.ts inspectProjectDatabase). */
+	inspectProject?: (posted: Record<string, unknown>) => Promise<ProjectDatabaseState>;
 }
 
 /** The server's `server_version_num` over the posted connection, or null. */
 async function serverVersionOf(postedAnswers: Record<string, unknown>): Promise<string | null> {
 	const { runPsqlScript } = await import('./pg_exec.ts');
+	// lazy:cold only this probe of the database or the media uses it
 	const { pgConnFromOptions } = await import('./db_probe_plan.ts');
 	try {
 		const result = await runPsqlScript(
@@ -750,7 +762,45 @@ export async function databaseProbe(
 			detail: `${normalized.db_database} will be created by the installer (host_database)`,
 		};
 	}
-	return connectionProbe(normalized.route, posted(answers, { db_password: dbPassword }), seams);
+	const peer = peerUser(normalized, dbPassword, seams.systemUser ?? systemUserExists);
+	const outcome = await connectionProbe(
+		normalized.route,
+		posted(answers, { db_password: dbPassword, db_os_user: peer.user }),
+		seams,
+	);
+	return outcome.ok || peer.hint === ''
+		? outcome
+		: { ok: false, detail: `${outcome.detail} — ${peer.hint}` };
+}
+
+/**
+ * WHO THE CHECK LOGS IN AS. On production the install and the server connect as the
+ * service user; without a password over the socket that is PEER login, which root —
+ * the installer — cannot pass for it. So the check runs psql as that user, when it
+ * exists; when it does not, a failure says so.
+ */
+function peerUser(
+	a: { route: string; db_socket: string; service_user: string },
+	dbPassword: string,
+	exists: (user: string) => boolean,
+): { user: string; hint: string } {
+	const peer = a.route === 'production' && a.db_socket !== '' && dbPassword === '';
+	if (!peer || a.service_user === '') return { user: '', hint: '' };
+	if (exists(a.service_user)) return { user: a.service_user, hint: '' };
+	return {
+		user: '',
+		hint: `without a password, PostgreSQL logs in the system user '${a.service_user}', which this check cannot act as (it does not exist yet, or the installer is not root): give the role a password, or create the user first`,
+	};
+}
+
+/** Can this process run a command as `user` (root, and the user exists)? */
+function systemUserExists(user: string): boolean {
+	if (process.getuid?.() !== 0) return false;
+	return Bun.spawnSync(['id', '-u', '--', user], {
+		stdout: 'ignore',
+		stderr: 'ignore',
+		env: liveProcessEnv(),
+	}).success;
 }
 
 /** The connection's report — on the developer route with the client-vs-server warning. */
@@ -761,13 +811,43 @@ async function connectionProbe(
 ): Promise<ProbeOutcome> {
 	const connect = seams.connect ?? (await import('./db_probe.ts')).testDbConnection;
 	const result = await connect(postedAnswers);
-	if (!(result.can_connect && result.db_exists)) return { ok: false, detail: result.msg };
+	if (!(result.can_connect && result.db_exists)) {
+		return { ok: false, detail: await unreachableDetail(postedAnswers, result, seams) };
+	}
 	// Reached and present: would the run take it? (T1-P08 — the run's own refusals,
 	// said here where the database is named, not after the Review and `yes`.)
-	const problems = await freshProblemsOf(postedAnswers, seams);
-	if (problems.length > 0) return { ok: false, detail: `${result.msg} — ${problems.join('; ')}` };
+	const { problems, notes } = await targetVerdict(postedAnswers, seams);
+	if (problems.length > 0) {
+		const said = listed(problems, projectInPlace(postedAnswers));
+		return { ok: false, detail: `${result.msg} — ${said}` };
+	}
 	const suffix = route === 'developer' ? await developerClientSuffix(postedAnswers, seams) : '';
-	return { ok: true, detail: `${result.msg}${suffix}` };
+	return { ok: true, detail: `${[result.msg, ...notes].join(' — ')}${suffix}` };
+}
+
+/** Why the database was not reached: the server's answer, or an existing project's own cause. */
+async function unreachableDetail(
+	postedAnswers: Record<string, unknown>,
+	result: { can_connect: boolean; msg: string; refused?: string },
+	seams: DatabaseProbeSeams,
+): Promise<string> {
+	return projectInPlace(postedAnswers) && result.can_connect
+		? projectUnreachable(postedAnswers, result.refused ?? '', seams)
+		: result.msg;
+}
+
+/**
+ * Would the run take the database? A new project's must be empty; an existing project's own
+ * is asked the opposite: is a complete v7 project in it, and can this role serve it
+ * (existing_target.ts)?
+ */
+async function targetVerdict(
+	postedAnswers: Record<string, unknown>,
+	seams: DatabaseProbeSeams,
+): Promise<ProjectTargetVerdict> {
+	return projectInPlace(postedAnswers)
+		? projectVerdictOf(postedAnswers, seams)
+		: { problems: await freshProblemsOf(postedAnswers, seams), notes: [] };
 }
 
 /** The run's fresh-target refusals of the posted database (fresh_target.ts), measured read-only. */
@@ -780,9 +860,70 @@ async function freshProblemsOf(
 	return freshTargetProblems(String(postedAnswers.db_database ?? ''), target);
 }
 
+/** Several problems in one line; numbered where one may end in a command to copy. */
+function listed(problems: readonly string[], numbered: boolean): string {
+	if (!numbered || problems.length === 1) return problems.join('; ');
+	return problems.map((problem, index) => `(${index + 1}) ${problem}`).join('   ');
+}
+
+/** The server answers, the project's database does not: is the name wrong, or the login refused? */
+async function projectUnreachable(
+	postedAnswers: Record<string, unknown>,
+	refused: string,
+	seams: DatabaseProbeSeams,
+): Promise<string> {
+	const name = String(postedAnswers.db_database ?? '');
+	const { target } = await measureProject(postedAnswers, seams);
+	// `create it (empty)` is a new project's advice: here the name is wrong.
+	return target.exists
+		? NOTICE_TEXT.projectRefusesLogin(name, firstLine(refused))
+		: NOTICE_TEXT.projectMissing(name);
+}
+
+/** existing_target.ts inspectProjectDatabase over the posted connection (reads only). */
+async function measureProject(
+	postedAnswers: Record<string, unknown>,
+	seams: DatabaseProbeSeams,
+): Promise<ProjectDatabaseState> {
+	if (seams.inspectProject !== undefined) return seams.inspectProject(postedAnswers);
+	// lazy:cold only this probe of the database or the media uses it
+	const { inspectProjectDatabase } = await import('./existing_target.ts');
+	// lazy:cold only this probe of the database or the media uses it
+	const { pgConnFromOptions } = await import('./db_probe_plan.ts');
+	return inspectProjectDatabase(pgConnFromOptions(postedAnswers));
+}
+
+/** The verdict on an existing project's own database (existing_target.ts), measured read-only. */
+async function projectVerdictOf(
+	postedAnswers: Record<string, unknown>,
+	seams: DatabaseProbeSeams,
+): Promise<ProjectTargetVerdict> {
+	// lazy:cold only this probe of the database or the media uses it
+	const { projectTargetVerdict } = await import('./existing_target.ts');
+	return projectTargetVerdict(
+		String(postedAnswers.db_database ?? ''),
+		await measureProject(postedAnswers, seams),
+		backupSpace(String(postedAnswers.backup_dir ?? '')),
+	);
+}
+
+/** Free space where `dir` is, or will be, created; null when no directory is named or it cannot be read. */
+function backupSpace(dir: string): BackupSpace | null {
+	const existing = dir === '' ? null : nearestExisting(dir);
+	if (existing === null) return null;
+	try {
+		const { bavail, bsize } = statfsSync(existing);
+		return { dir, bytes: bavail * bsize };
+	} catch {
+		// swallow:probe not measurable: the check says nothing of the space
+		return null;
+	}
+}
+
 /** db_restore.ts inspectTargetDatabase over the posted connection (catalog reads only). */
 async function inspectPosted(postedAnswers: Record<string, unknown>): Promise<TargetDatabaseState> {
 	const { inspectTargetDatabase } = await import('./db_restore.ts');
+	// lazy:cold only this probe of the database or the media uses it
 	const { pgConnFromOptions } = await import('./db_probe_plan.ts');
 	return inspectTargetDatabase(pgConnFromOptions(postedAnswers));
 }
@@ -839,8 +980,27 @@ function productionMediaProbe(answers: { media_path: string; service_user: strin
  */
 export async function mediaProbe(answers: Answers): Promise<ProbeOutcome> {
 	const normalized = normalizeInstallAnswers(answers).answers;
+	const own = await projectMediaProbe(normalized);
+	if (own !== null) return own;
 	if (normalized.route === 'production') return productionMediaProbe(normalized);
 	return writableMediaProbe(normalized.media_path);
+}
+
+/**
+ * An existing project's media must already be there (project_media.ts): the verdict on it,
+ * or null when that question does not arise here (none, or the stack's own volume).
+ */
+async function projectMediaProbe(a: InstallAnswers): Promise<ProbeOutcome | null> {
+	if (!mediaInPlace(a) || a.media_path === '') return null;
+	if (!['production', 'developer'].includes(a.route)) return null;
+	// lazy:cold only this probe of the database or the media uses it
+	const { mediaMissing, projectMediaProblem } = await import('./project_media.ts');
+	// Root reads everything: whether the service account can is the run's own check.
+	const problem =
+		a.route === 'production' ? mediaMissing(a.media_path) : projectMediaProblem(a.media_path);
+	return problem === null
+		? { ok: true, detail: `${a.media_path} holds the project's media` }
+		: { ok: false, detail: problem };
 }
 
 /** A media path THIS user must create or write (every route but production). */

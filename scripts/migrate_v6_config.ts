@@ -31,12 +31,12 @@ import { EnvValueRefusal, privateDir } from '../src/config/env.ts';
 import { planToolConfigMoves, type ToolConfigMovePlan } from '../src/config/migration_map.ts';
 import { type DefineRecord, extractDefines } from '../src/config/php_defines.ts';
 import {
-	mergeMigratedEnv,
 	planV6Migration,
 	unresolvedBootCriticalKeys,
-} from './lib/v6_config_migration.ts';
-
-const SOURCE_FILES = ['config.php', 'config_db.php', 'config_areas.php', 'config_core.php'];
+	V6_CONFIG_FILES,
+	v6ConfigElsewhere,
+} from '../src/config/v6_config_migration.ts';
+import { mergeMigratedEnv } from './lib/v6_config_migration.ts';
 
 /**
  * The second process of an `--execute` (see applyInFreshProcess): it applies the
@@ -108,16 +108,16 @@ async function main(): Promise<void> {
 	if (!existsSync(configDir)) fail(`config dir not found: ${configDir}`);
 
 	// --- read the four sources (this directory only; never /private) -------------
-	const files = SOURCE_FILES.filter((f) => existsSync(join(configDir, f))).map((f) => ({
+	const files = V6_CONFIG_FILES.filter((f) => existsSync(join(configDir, f))).map((f) => ({
 		path: f,
 		content: readFileSync(join(configDir, f), 'utf8'),
 	}));
 	if (files.length === 0)
-		fail(`no v6 config files found in ${configDir} (${SOURCE_FILES.join(', ')})`);
+		fail(`no v6 config files found in ${configDir} (${V6_CONFIG_FILES.join(', ')})`);
 
 	const extracted = extractDefines(files);
 
-	// --- classify (scripts/lib/v6_config_migration.ts — the same code the gate drives) ---
+	// --- classify (src/config/v6_config_migration.ts — the same code the gate drives) ---
 	const plan = planV6Migration(extracted.records);
 	const { planned, skippedNull, notMigratable, droppedByReason, unknown } = plan;
 
@@ -200,25 +200,12 @@ async function main(): Promise<void> {
 	// irrelevant. The one that matters is an include that could carry CONFIG from
 	// outside this directory (the `../private/config.inc` layout): that would mean
 	// the defines are somewhere we deliberately do not read.
-	const readHere = new Set(SOURCE_FILES);
-	const configIncludes = extracted.includes.filter(
-		(inc) =>
-			/private|config\.inc|config\.local|config_db\.inc/i.test(inc.raw) &&
-			!SOURCE_FILES.some((f) => inc.raw.includes(f) && readHere.has(f)),
-	);
-	const codeIncludes = extracted.includes.length - configIncludes.length;
+	const { elsewhere, empty, codeIncludes } = v6ConfigElsewhere(extracted, planned.length);
 
-	// The catch-all that cannot be fooled by HOW the include was written (a real v6
-	// box writes `$path = dirname(…).'/private/config.inc'; include $path;`, whose
-	// include statement mentions no filename at all): we parsed the config directory,
-	// found NOTHING to migrate, and skipped some includes. The settings are in one of
-	// them. Refuse — a silently empty migration is worse than no migration.
-	const emptyButIncludes = planned.length === 0 && extracted.includes.length > 0;
-
-	if (configIncludes.length > 0 || emptyButIncludes) {
+	if (elsewhere) {
 		refuse = true;
 		console.log('\x1b[31m!! CONFIG LIVES OUTSIDE THE CONFIG DIRECTORY — and was NOT read.\x1b[0m');
-		if (emptyButIncludes) {
+		if (empty) {
 			console.log(
 				`   Nothing to migrate was found in ${configDir}, yet ${extracted.includes.length} include(s) were`,
 			);
@@ -334,7 +321,7 @@ async function main(): Promise<void> {
 			target,
 			planned,
 			header: [
-				`--- migrated from the v6 config (${SOURCE_FILES.filter((f) => existsSync(join(configDir, f))).join(', ')}) ---`,
+				`--- migrated from the v6 config (${V6_CONFIG_FILES.filter((f) => existsSync(join(configDir, f))).join(', ')}) ---`,
 				`by scripts/migrate_v6_config.ts on ${stamp}. Classification: src/config/migration_map.ts`,
 			],
 		});

@@ -153,6 +153,21 @@ function maximalRaw(route: InstallRoute): Record<string, unknown> {
  * — one walk cannot turn both on, the union of the walks must.
  */
 function maximalRaws(route: InstallRoute): Record<string, unknown>[] {
+	return [...newProjectRaws(route), ...existingProjectRaws(route)];
+}
+
+/** An existing project asks its own questions — never on the trial (ROUTE_FIXED there). */
+function existingProjectRaws(route: InstallRoute): Record<string, unknown>[] {
+	if (route === 'trial') return [];
+	const existing = { ...maximalRaw(route), project: 'existing' };
+	return [
+		existing,
+		{ ...existing, project_config: 'v7_env' },
+		...(route === 'docker' ? [] : [{ ...existing, project_source: 'database' }]),
+	];
+}
+
+function newProjectRaws(route: InstallRoute): Record<string, unknown>[] {
 	const base = maximalRaw(route);
 	// A created database's role IS the service user (never asked); an existing one's is.
 	// The local CA's extra addresses are asked under `tls_mode local_ca` only (2026-10-16).
@@ -255,7 +270,7 @@ describe('screen model — every answer is asked, or fixed with a reason (a)', (
 						true,
 					);
 				}
-				expect(question.id, question.id).toMatch(/^[a-z_]+\.[a-z_]+$/);
+				expect(question.id, question.id).toMatch(/^[a-z_]+\.[a-z0-9_]+$/);
 			}
 		});
 	}

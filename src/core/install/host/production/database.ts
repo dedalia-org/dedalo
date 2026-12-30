@@ -27,6 +27,7 @@
 
 import { pgIdent, pgLiteral } from '../../../db/pg_quote.ts';
 import { CREATE_DATABASE_ENCODING_CLAUSE } from '../../database_encoding.ts';
+import { existingProject, takeKeptDatabase } from '../../existing_project.ts';
 import type { ExecCommand, HostCtx, HostPlanCtx, HostStepDefinition } from '../contract.ts';
 import { executeCommands, requestOf } from '../execute.ts';
 import { hostRefuse } from '../refuse.ts';
@@ -155,8 +156,8 @@ async function databaseChecks(ctx: HostCtx): Promise<[boolean, string][]> {
 	];
 }
 
-/** Refuse to drop a database that holds anything (only the empty one the child's abort left). */
-async function assertEmpty(ctx: HostCtx): Promise<void> {
+/** Does the database hold nothing? Not readable: it does not (never dropped on a guess). */
+async function databaseEmpty(ctx: HostCtx): Promise<boolean> {
 	const count = await probeText(
 		ctx,
 		psql(ctx, 'postgres', ctx.answers.db_database, {
@@ -165,12 +166,7 @@ async function assertEmpty(ctx: HostCtx): Promise<void> {
 			mutates: false,
 		}),
 	);
-	if (count.trim() !== '0') {
-		hostRefuse(
-			'install.state_conflict',
-			`database ${ctx.answers.db_database} is not empty — nothing was dropped`,
-		);
-	}
+	return count.trim() === '0';
 }
 
 /** One DROP over psql's stdin, as postgres. */
@@ -181,8 +177,17 @@ async function drop(ctx: HostCtx, sql: string, label: string): Promise<void> {
 	);
 }
 
-async function undoDatabase(ctx: HostCtx): Promise<string> {
+/** A database that holds records: the restored project's stay, whoever else's refuse the abort. */
+function keptDatabase(ctx: HostCtx): string {
 	const { db_database: db, db_username: role } = ctx.answers;
+	if (!existingProject(ctx.answers)) {
+		hostRefuse('install.state_conflict', `database ${db} is not empty — nothing was dropped`);
+	}
+	return `database ${db} and role ${role} KEPT: they hold the restored project. A new install takes it with ${takeKeptDatabase(ctx.answers)}; to restore the backup again instead: sudo -u postgres dropdb ${db} && sudo -u postgres dropuser ${role}`;
+}
+
+async function undoDatabase(ctx: HostCtx): Promise<string> {
+	const { db_database: db } = ctx.answers;
 	const { pg_database: database, pg_role: roleCreated } = ctx.created;
 	if (!database && !roleCreated) return 'nothing was created';
 	if (ctx.confirmDatabase !== db) {
@@ -191,13 +196,19 @@ async function undoDatabase(ctx: HostCtx): Promise<string> {
 			`--abort drops database ${db}: confirm with --confirm-database ${db}`,
 		);
 	}
+	if (database && !(await databaseEmpty(ctx))) return keptDatabase(ctx);
+	return dropCreated(ctx);
+}
+
+/** Drop what this install created: an empty database, its role. */
+async function dropCreated(ctx: HostCtx): Promise<string> {
+	const { db_database: db, db_username: role } = ctx.answers;
 	const dropped: string[] = [];
-	if (database) {
-		await assertEmpty(ctx);
+	if (ctx.created.pg_database) {
 		await drop(ctx, `DROP DATABASE ${pgIdent(db)};`, `drop ${db}`);
 		dropped.push(db);
 	}
-	if (roleCreated) {
+	if (ctx.created.pg_role) {
 		await drop(ctx, `DROP ROLE ${pgIdent(role)};`, `drop ${role}`);
 		dropped.push(role);
 	}

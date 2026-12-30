@@ -324,6 +324,10 @@ describe('4. the Database screen says what the run would refuse', () => {
 		expect(outcome.ok).toBe(false);
 		const [sentence] = freshTargetProblems('dedalo_probe_scratch', full);
 		expect(sentence).toContain('is not empty');
+		// a populated database may BE the project: the refusal says keep it, and where to go
+		expect(sentence).toContain(
+			'keep it and install it with --project existing (docs/install/installer_reference.md#an-existing-project)',
+		);
 		expect(outcome.detail).toContain(sentence as string);
 	});
 

@@ -36,6 +36,7 @@
  */
 
 import { isAbsolute, normalize } from 'node:path';
+import { mediaInPlace } from '../../existing_project.ts';
 import type { InstallAnswers } from '../../install_plan.ts';
 import { pathsOverlap, sameOrInside } from '../../install_validation.ts';
 import { backendUser } from '../web/apache_backend.ts';
@@ -232,10 +233,24 @@ function groupRules(input: IdentityInput): string[] {
 	return input.account.group === null ? absentGroupRules(input) : existingGroupRules(input);
 }
 
+/**
+ * The web server's own group as the service group: every site of the host could read the
+ * instance. An EXISTING account that has it as its primary one (a v6 installation's) keeps
+ * it — the installer never changes an account — so the commands that give the instance a
+ * group of its own are said (owner decision D4).
+ */
+function webGroupSentence(input: IdentityInput): string {
+	const { account, answers } = input;
+	const said = `group ${account.groupName} is the web server's own group — refused`;
+	if (primaryOf(account) === null) return said;
+	const own = `ded_${answers.instance}`;
+	return `${said}: it is the primary group of ${answers.service_user}, and the installer never changes an account. Create a group for the instance and name it: sudo groupadd ${own} && sudo usermod -aG ${own} ${answers.service_user}, then --service-group ${own}`;
+}
+
 /** The group refusals that hold whether the group exists or not (the web server's own, a leftover). */
 function groupGuard(input: IdentityInput): string | null {
 	const g = input.account.groupName;
-	if (g === input.webUser) return `group ${g} is the web server's own group — refused`;
+	if (g === input.webUser) return webGroupSentence(input);
 	if (packageAccount(input, g)) {
 		return `group ${g} is a group of the installer's packages (PostgreSQL or the web server) — refused: the service group is one of its own`;
 	}
@@ -584,9 +599,14 @@ function userWritable(fact: PathFact, input: IdentityInput): boolean {
 	return usersOwn(fact.owner, input) && (fact.mode & 0o200) !== 0;
 }
 
+/** Is the media directory made by the service user, in a folder of its own? */
+function userMakesMedia(input: IdentityInput): boolean {
+	return !mediaInPlace(input.answers) && mediaOutside(input) && mediaMaker(input) === 'user';
+}
+
 /** The user is to make the media directory, but cannot write the parent it goes in. */
 function mediaMakeRules(input: IdentityInput): string[] {
-	if (!mediaOutside(input) || mediaMaker(input) === 'root') return [];
+	if (!userMakesMedia(input)) return [];
 	const parent = (input.account.mediaAncestors ?? []).find((fact) => fact.exists);
 	if (parent === undefined || userWritable(parent, input)) return [];
 	const u = input.answers.service_user;

@@ -45,6 +45,7 @@ import type { HostCtx, HostPlanCtx, HostRunResult, HostStepDefinition } from '..
 import { type HostFacts, pendingFacts } from '../facts.ts';
 import type { HostFs } from '../fs.ts';
 import { ran } from '../production/common.ts';
+import { backupFileProblems } from '../project_files.ts';
 import { hostRefuse } from '../refuse.ts';
 import { checkCertificateFiles } from '../tls_files.ts';
 import { chainTrustVerdict, SYSTEM_CA_BUNDLES } from '../tls_trust.ts';
@@ -204,7 +205,7 @@ export function existingStackProblems(place: ExistingStackPlace, facts: StackFac
 			: []),
 		...(facts.volumes?.includes(PRIVATE_VOLUME)
 			? [
-					`this machine already has a Dédalo instance (volume ${PRIVATE_VOLUME}) — the seed restore needs an empty database: keep that instance, or destroy it first (docker compose -f ${stackFile} --env-file ${ENV_FILE} down -v)`,
+					`this machine already has a Dédalo instance (volume ${PRIVATE_VOLUME}) — the seed restore needs an empty database: keep that instance, or destroy it first (docker compose -f ${stackFile} --env-file ${ENV_FILE} down -v — that deletes its database AND its media)`,
 				]
 			: leftDatabase(facts)),
 		...[ENV_FILE, OVERRIDE_FILE]
@@ -492,6 +493,7 @@ async function evaluateStack(
 	const problems = [
 		...machineProblems(facts),
 		...instanceProblems(ctx, facts),
+		...backupFileProblems(ctx.answers, facts.freeGib === null ? null : facts.freeGib * 1024 ** 3),
 		...backupScriptProblems(ctx.source),
 		...imageProblems(withFacts(ctx, facts), facts),
 		...published.problems,

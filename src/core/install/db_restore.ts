@@ -76,6 +76,20 @@ export function seedAppName(installId?: string): string {
 	return `${SEED_APP_NAME}:${installId}`;
 }
 
+/**
+ * The application_name of an existing project's restore or backup
+ * (project_database.ts), named for its install as the seed's is (59 characters).
+ */
+const PROJECT_APP_NAME = 'dedalo_install_project';
+
+export function projectAppName(installId: string): string {
+	assertInstallId(installId);
+	return `${PROJECT_APP_NAME}:${installId}`;
+}
+
+/** The sessions that restore (or back up) a database: a resume looks for them, and ends its own. */
+const RESTORE_APP_NAMES: readonly string[] = [SEED_APP_NAME, PROJECT_APP_NAME];
+
 /** Every installer psql session's application_name starts with this. */
 export const INSTALL_APP_PREFIX = 'dedalo_install';
 
@@ -86,7 +100,7 @@ export const INSTALL_STAMP_PREFIX = 'dedalo_install_id:';
 const INSTALL_ID_SHAPE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 /** Refuse anything but an install id (it is spliced into SQL). */
-function assertInstallId(installId: string): void {
+export function assertInstallId(installId: string): void {
 	if (!INSTALL_ID_SHAPE.test(installId)) {
 		refuseInstall('install.invalid_input', `not an install id: '${installId}'`);
 	}
@@ -95,7 +109,12 @@ function assertInstallId(installId: string): void {
 /** The SQL that stamps the current database with `installId` (appended to the seed's transaction). */
 function installStampSql(installId: string): string {
 	assertInstallId(installId);
-	return `\nDO $stamp$ BEGIN EXECUTE format('COMMENT ON DATABASE %I IS %L', current_database(), ${pgLiteral(`${INSTALL_STAMP_PREFIX}${installId}`)}); END $stamp$;\n`;
+	return `\n${databaseCommentSql(`${INSTALL_STAMP_PREFIX}${installId}`)}\n`;
+}
+
+/** The SQL that writes `comment` on the current database. */
+export function databaseCommentSql(comment: string): string {
+	return `DO $stamp$ BEGIN EXECUTE format('COMMENT ON DATABASE %I IS %L', current_database(), ${pgLiteral(comment)}); END $stamp$;`;
 }
 
 /** The step's answer on the ONLY path that returns: restored (every refusal throws). */
@@ -161,7 +180,7 @@ export async function completeFreshInstall(): Promise<string> {
  * stamped — is not an install that worked, so here they refuse. Unbounded
  * statements: a refill is bulk work, not a request (ancillary.ts, same reason).
  */
-async function buildAndStampSearchStores(): Promise<string[]> {
+export async function buildAndStampSearchStores(): Promise<string[]> {
 	const { ensureSearchStores, reconcileSearchStoreDerivation } = await import('../db/db_assets.ts');
 	const { withUnboundedStatements } = await import('../db/postgres.ts');
 	return withUnboundedStatements(async () => {
@@ -288,7 +307,7 @@ export async function installDbFromSeed(
 // ── the terminal installer's database doors ──────────────────────────────────
 
 /** One scalar (trimmed stdout) from `conn`, or null when psql failed. */
-async function scalar(
+export async function scalar(
 	conn: DbConnDescriptor,
 	query: string,
 	database?: string,
@@ -317,10 +336,10 @@ async function updatesVersionColumn(conn: DbConnDescriptor): Promise<'data' | 'd
 export async function seededVersion(conn: DbConnDescriptor): Promise<string | null> {
 	const column = await updatesVersionColumn(conn);
 	if (column === null) return null;
-	// `column` is one of two literals, never caller text.
+	// `column` is one of two literals, never caller text; `::jsonb`: a v6 `datos` may be text.
 	const version = await scalar(
 		conn,
-		`SELECT ${column}->>'dedalo_version' FROM public.matrix_updates WHERE ${column} ? 'dedalo_version' ORDER BY string_to_array(${column}->>'dedalo_version', '.')::int[] DESC LIMIT 1`,
+		`SELECT ${column}::jsonb->>'dedalo_version' FROM public.matrix_updates WHERE ${column}::jsonb ? 'dedalo_version' ORDER BY string_to_array(${column}::jsonb->>'dedalo_version', '.')::int[] DESC LIMIT 1`,
 	);
 	return version === null || version === '' ? null : version;
 }
@@ -415,10 +434,10 @@ async function installerSessions(
 			pid: Number(row.slice(0, row.indexOf(':'))),
 			app: row.slice(row.indexOf(':') + 1),
 		}));
-	const seed = sessions.find(
-		(session) => session.app === SEED_APP_NAME || session.app.startsWith(`${SEED_APP_NAME}:`),
+	const seed = sessions.find((session) =>
+		RESTORE_APP_NAMES.includes(session.app.split(':', 1)[0] as string),
 	);
-	const owner = seed?.app.slice(SEED_APP_NAME.length + 1) ?? '';
+	const owner = seed?.app.split(':')[1] ?? '';
 	return {
 		seed: seed?.pid ?? null,
 		seedInstallId: INSTALL_ID_SHAPE.test(owner) ? owner : null,
@@ -514,7 +533,8 @@ async function databaseEncodingOf(conn: DbConnDescriptor): Promise<string | null
 
 /**
  * END THIS INSTALL'S SEED RESTORE on the server (campaign 3e F5): terminate
- * every backend named `seedAppName(installId)` on the target database and wait
+ * every backend named `seedAppName(installId)` (or `projectAppName`: an existing
+ * project's restore or backup) on the target database and wait
  * (up to 5 s each) for it to be gone. The restore is ONE transaction, so the
  * server rolls it back and the database is as empty as the restore found it.
  * Called by the engine's own Ctrl-C path (its psql may die without its close
@@ -524,7 +544,7 @@ async function databaseEncodingOf(conn: DbConnDescriptor): Promise<string | null
  * outcome in test/unit/install_resume_drill.test.ts (scenario F).
  */
 export async function endSeedRestore(conn: DbConnDescriptor, installId: string): Promise<number[]> {
-	const name = seedAppName(installId);
+	const names = [seedAppName(installId), projectAppName(installId)];
 	// The terminate call sits in the SELECT list of the filtered rows — never in a
 	// WHERE the planner could evaluate before the name filter.
 	const ended = await scalar(
@@ -533,7 +553,7 @@ export async function endSeedRestore(conn: DbConnDescriptor, installId: string):
 		   FROM (SELECT pid, pg_terminate_backend(pid, 5000) AS ended
 		           FROM (SELECT pid FROM pg_stat_activity
 		                  WHERE datname = current_database() AND pid <> pg_backend_pid()
-		                    AND application_name = ${pgLiteral(name)} OFFSET 0) AS mine) AS done`,
+		                    AND application_name IN (${names.map(pgLiteral).join(', ')}) OFFSET 0) AS mine) AS done`,
 	);
 	return (ended ?? '')
 		.split(',')

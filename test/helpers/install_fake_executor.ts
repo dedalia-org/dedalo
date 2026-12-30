@@ -53,6 +53,8 @@ export function fakePlan(
 		...(secrets.db_password === undefined ? {} : { db_password: secrets.db_password }),
 		...(secrets.mysql_password === undefined ? {} : { mysql_password: secrets.mysql_password }),
 		...(secrets.smtp_pass === undefined ? {} : { smtp_pass: secrets.smtp_pass }),
+		...(secrets.v6_information === undefined ? {} : { v6_information: secrets.v6_information }),
+		...(secrets.v6_info_key === undefined ? {} : { v6_info_key: secrets.v6_info_key }),
 	});
 	if (plan.errors.length > 0) throw new Error(`fake plan invalid: ${plan.errors.join('; ')}`);
 	return { plan, planFile: buildPlanFile(plan, secrets) };
@@ -89,6 +91,8 @@ export function fakeTable(
 
 export interface FakeHostState {
 	database: TargetDatabaseState;
+	/** Why an existing project in place cannot be taken over (existing_target.ts). */
+	projectProblems: string[];
 	installStatus: string | null;
 	lockFree: boolean;
 	loginOk: boolean;
@@ -119,6 +123,7 @@ export function emptyTarget(): TargetDatabaseState {
 export function fakeHost(
 	state: FakeHostState = {
 		database: emptyTarget(),
+		projectProblems: [],
 		installStatus: null,
 		lockFree: true,
 		loginOk: true,
@@ -129,6 +134,7 @@ export function fakeHost(
 	const host: ExecutorHost = {
 		initTest: async () => ({ ok: true, errors: [] }),
 		inspectDatabase: async () => ({ ...state.database }),
+		projectVerdict: async () => ({ problems: [...state.projectProblems], notes: [] }),
 		holdDatabaseLock: async (): Promise<InstallLockHandle | null> => {
 			if (!state.lockFree) return null;
 			state.locksTaken += 1;

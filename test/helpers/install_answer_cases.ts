@@ -241,6 +241,9 @@ export const CASES: readonly AnswerCase[] = [
 	},
 ];
 
+/** The mode switch of every existing-project case. */
+const EXISTING_ARGV: readonly string[] = ['--project', 'existing'];
+
 /** What a plan DECIDES (the fields every front end must agree on). */
 export function decided(plan: InstallPlan) {
 	return {
@@ -257,6 +260,16 @@ export function decided(plan: InstallPlan) {
 		notes: plan.notes,
 		warnings: plan.warnings,
 		errors: plan.errors,
+		// Not in the .env nor (all of them) in the steps: which project, and from where.
+		project: {
+			project: plan.answers.project,
+			source: plan.answers.project_source,
+			backup: plan.answers.project_backup,
+			config: plan.answers.project_config,
+			configPath: plan.answers.project_config_path,
+			resetRoot: plan.answers.reset_root_password,
+			dbMode: plan.answers.db_mode,
+		},
 	};
 }
 
@@ -509,6 +522,84 @@ export function routeCases(sourceDir: string): RouteCase[] {
 				`${declaredLast},fr`,
 				'--decline-dependencies',
 				`${declaredLast}:hierarchy1`,
+			],
+			local: false,
+		},
+		// An EXISTING project (src/core/install/existing_project.ts): planned, not run yet.
+		{
+			name: 'existing project: production, a backup, its settings answered',
+			argv: [
+				'--route',
+				'production',
+				'--instance',
+				'prado',
+				...HOST_ARGV,
+				...IDENTITY_ARGV,
+				...EXISTING_ARGV,
+				'--project-backup',
+				'/srv/backups/zz project.custom.backup',
+				'--ontologies',
+				'zzsma,oh',
+			],
+			local: false,
+		},
+		{
+			name: 'existing project: production, the database in place, a new root password',
+			argv: [
+				'--route',
+				'production',
+				'--instance',
+				'prado',
+				...HOST_ARGV,
+				...IDENTITY_ARGV,
+				...EXISTING_ARGV,
+				'--project-source',
+				'database',
+				'--db-name',
+				'dedalo_zz_project',
+				'--db-user',
+				'zz_user',
+				'--db-password',
+				'secret pass',
+				'--ontologies',
+				'oh',
+				'--reset-root-password',
+			],
+			local: false,
+		},
+		{
+			name: 'existing project: docker, a backup and its v7 .env',
+			argv: [
+				'--route',
+				'docker',
+				...HOST_ARGV,
+				...CUSTOM_IMAGE_ARGV,
+				...EXISTING_ARGV,
+				'--project-backup',
+				'/srv/backups/zz.backup',
+				'--project-config',
+				'v7_env',
+				'--project-config-path',
+				'/srv/old/private/.env',
+			],
+			local: false,
+		},
+		{
+			name: 'existing project: developer, the database in place and its v6 configuration',
+			argv: [
+				'--route',
+				'developer',
+				'--db-name',
+				'dedalo_zz_project',
+				'--db-user',
+				'zz_user',
+				...EXISTING_ARGV,
+				'--project-source',
+				'database',
+				'--project-config',
+				'v6_config',
+				'--project-config-path',
+				'/srv/v6/config',
 			],
 			local: false,
 		},

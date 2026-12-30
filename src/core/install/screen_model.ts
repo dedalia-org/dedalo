@@ -46,6 +46,15 @@ import {
 	devListenerPlan,
 	priorTlsPair,
 } from './dev_listener.ts';
+import {
+	configCarried,
+	existingProject,
+	PROJECT_CONFIGS,
+	PROJECT_SOURCES,
+	PROJECTS,
+	projectInPlace,
+	rootPasswordIsCurrent,
+} from './existing_project.ts';
 import { CORE_HIERARCHIES, type hierarchyChoiceView } from './hierarchy_meta.ts';
 import type { IdentityVerdict } from './host/production/identity_rules.ts';
 import { identityLines } from './identity_verdict.ts';
@@ -85,6 +94,7 @@ import {
 	ontologySourceLabel,
 	vendoredOntologyCatalog,
 } from './ontology_choice.ts';
+import type { ProjectConfig } from './project_config.ts';
 import type { SecretKey } from './run_files.ts';
 import {
 	entryCommand,
@@ -193,6 +203,21 @@ export const SCREEN_ORDER: Readonly<Record<InstallRoute, readonly ScreenId[]>> =
 });
 
 /**
+ * The screens of these answers. An existing project (existing_project.ts) has no
+ * Thesauri step — nothing is installed into it — and, while its own configuration
+ * carries them, no Ontologies, Languages, Publication or Mail step.
+ */
+function screenOrder(raw: Readonly<Record<string, unknown>>): readonly ScreenId[] {
+	const order = SCREEN_ORDER[chosenRoute(raw) ?? 'production'];
+	const dropped: readonly ScreenId[] = configCarried(raw)
+		? ['thesauri', 'ontologies', 'languages', 'publication', 'mail']
+		: existingProject(raw)
+			? ['thesauri']
+			: [];
+	return order.filter((id) => !dropped.includes(id));
+}
+
+/**
  * The run states every front end counts after the model's screens: the
  * install itself and its end. "Step n of N" (plain) and the full screen's rail
  * count the SAME steps — N = the route's screens + these (campaign 3 C3-66:
@@ -260,6 +285,18 @@ const IDENTITY_FIXED: Readonly<Record<string, string>> = Object.freeze({
 	service_user: NO_INSTANCE_DIR,
 	service_group: NO_INSTANCE_DIR,
 });
+const TRIAL_NEW_ONLY = 'the trial is an evaluation: it always starts a new project';
+const TRIAL_PROJECT_FIXED: Readonly<Record<string, string>> = Object.freeze({
+	project: TRIAL_NEW_ONLY,
+	project_source: TRIAL_NEW_ONLY,
+	project_backup: TRIAL_NEW_ONLY,
+	project_config: TRIAL_NEW_ONLY,
+	project_config_path: TRIAL_NEW_ONLY,
+	reset_root_password: TRIAL_NEW_ONLY,
+	project_no_media: TRIAL_NEW_ONLY,
+	v6_information: TRIAL_NEW_ONLY,
+	v6_info_key: TRIAL_NEW_ONLY,
+});
 const TRIAL_NO_TLS = 'the trial stack serves plain HTTP (evaluation only — its own route)';
 
 /** The host-step answers no checkout asks. */
@@ -301,13 +338,14 @@ export const ROUTE_FIXED: Readonly<Record<InstallRoute, Readonly<Record<string, 
 		}),
 		developer: Object.freeze({
 			instance: NO_INSTANCE,
-			media_path: 'a checkout keeps the engine default media root (flag-settable: --media-path)',
 			media_access_mode: 'the engine default (flag-settable: --media-access-mode)',
 			...DEVELOPER_HOST_KEYS,
 			...IDENTITY_FIXED,
 		}),
 		docker: Object.freeze({
 			instance: NO_INSTANCE,
+			project_source:
+				'the stack runs its own PostgreSQL container: an existing project reaches it from a backup file only',
 			db_hostname: STACK_FIXED,
 			db_port: STACK_FIXED,
 			db_socket: STACK_FIXED,
@@ -324,6 +362,7 @@ export const ROUTE_FIXED: Readonly<Record<InstallRoute, Readonly<Record<string, 
 		}),
 		trial: Object.freeze({
 			instance: NO_INSTANCE,
+			...TRIAL_PROJECT_FIXED,
 			db_hostname: STACK_FIXED,
 			db_port: STACK_FIXED,
 			db_socket: STACK_FIXED,
@@ -401,6 +440,8 @@ export interface ScreenModelInput {
 	raw: Readonly<Record<string, unknown>>;
 	secretsGiven: Readonly<Partial<Record<SecretKey, boolean>>>;
 	priorEnv: Readonly<Record<string, string>>;
+	/** An existing project's own settings, when its answers carry them (project_config.ts). */
+	projectConfig?: ProjectConfig;
 	catalogs: InstallCatalogs;
 	/** Detected on the host; offered as suggestions only (see the header). */
 	host: { timezone?: string; locale?: string };
@@ -452,6 +493,8 @@ export interface Question {
 	/** The key is present in the answers (a secret: given; an acknowledgement: typed). */
 	answered: boolean;
 	required: boolean;
+	/** secret: one the project ALREADY has — typed once, never judged by the new-password policy. */
+	current?: boolean;
 	/** text/secret: an empty entry is a valid answer (an optional field; a passwordless connection). */
 	emptyAllowed?: boolean;
 	options?: Option[];
@@ -512,6 +555,8 @@ const SECRET_KEY_SET: ReadonlySet<string> = new Set([
 	'mysql_password',
 	'smtp_pass',
 	'root_password',
+	'v6_information',
+	'v6_info_key',
 ]);
 
 /** The chosen route, or null (absent or not one of INSTALL_ROUTES). */
@@ -542,7 +587,15 @@ const connectionAsked = (
 	raw: Readonly<Record<string, unknown>>,
 	route: InstallRoute | null,
 ): boolean =>
-	onHostRoute(raw, route) && !(route === 'production' && (raw.db_mode ?? 'create') === 'create');
+	onHostRoute(raw, route) &&
+	!(route === 'production' && !projectInPlace(raw) && (raw.db_mode ?? 'create') === 'create');
+/** The routes an existing project can be installed on (every one but the trial). */
+const projectAsked = (_raw: unknown, route: InstallRoute | null): boolean =>
+	route !== null && route !== 'trial';
+const projectExists = (
+	raw: Readonly<Record<string, unknown>>,
+	route: InstallRoute | null,
+): boolean => projectAsked(raw, route) && existingProject(raw);
 const onStack = (_raw: unknown, route: InstallRoute | null): boolean =>
 	route === 'docker' || route === 'trial';
 /** The routes with a public address and a certificate (production, docker). */
@@ -589,33 +642,64 @@ const mailerOn = (raw: Readonly<Record<string, unknown>>): boolean => raw.mailer
  */
 const VISIBILITY: readonly VisibilityRule[] = Object.freeze<VisibilityRule[]>([
 	{
+		keys: ['route'],
+		when: () => true,
+	},
+	// A new project's fingerprint: an existing one's v6 values are asked by name (v6_information).
+	{ keys: ['information', 'info_key'], when: (raw) => !existingProject(raw) },
+	// The project's own values: carried with its configuration, else asked.
+	{
 		keys: [
-			'route',
 			'entity',
 			'entity_label',
-			'information',
-			'info_key',
 			'timezone',
 			'locale',
-			'update_servers',
 			'ontologies',
-			'declined_dependencies',
-			'hierarchies',
 			'langs',
 			'app_lang_default',
 			'data_lang_default',
+			'update_servers',
 			'diffusion',
 			'mailer',
 		],
-		when: () => true,
+		when: (raw) => !configCarried(raw),
+	},
+	// What is INSTALLED into the project: a new one only.
+	{
+		keys: ['declined_dependencies', 'hierarchies', 'ontology_source'],
+		when: (raw) => !existingProject(raw),
+	},
+	{ keys: ['project'], when: projectAsked },
+	{ keys: ['project_config', 'reset_root_password', 'project_no_media'], when: projectExists },
+	// The other routes ask it on their own screen, or keep the media in the stack's volume.
+	{
+		keys: ['media_path'],
+		when: (raw, route) =>
+			onDeveloper(raw, route) && projectExists(raw, route) && raw.project_no_media !== true,
+	},
+	{
+		keys: ['project_source'],
+		when: (raw, route) => projectExists(raw, route) && route !== 'docker',
+	},
+	{
+		keys: ['project_backup'],
+		when: (raw, route) => projectExists(raw, route) && !projectInPlace(raw),
+	},
+	{
+		keys: ['project_config_path'],
+		when: (raw, route) => projectExists(raw, route) && configCarried(raw),
+	},
+	// Asked up front: whether a v6 password is left is only known once the records are
+	// read. The v6 configuration directory holds both values itself.
+	{
+		keys: ['v6_information', 'v6_info_key'],
+		when: (raw, route) => projectExists(raw, route) && raw.project_config !== 'v6_config',
 	},
 	{
 		keys: [
 			'instance',
 			'media_path',
 			'unix_socket',
-			'media_access_mode',
-			'db_mode',
 			'web_server',
 			'client_source',
 			'backup_dir',
@@ -624,6 +708,15 @@ const VISIBILITY: readonly VisibilityRule[] = Object.freeze<VisibilityRule[]>([
 			'service_group',
 		],
 		when: productionOrUnset,
+	},
+	{
+		keys: ['media_access_mode'],
+		when: (raw, route) => productionOrUnset(raw, route) && !configCarried(raw),
+	},
+	// A project in place IS an existing database: who creates it is not a question.
+	{
+		keys: ['db_mode'],
+		when: (raw, route) => productionOrUnset(raw, route) && !projectInPlace(raw),
 	},
 	{ keys: ['db_database'], when: onHostRoute },
 	// A created production database is reached by peer login over the local
@@ -653,9 +746,6 @@ const VISIBILITY: readonly VisibilityRule[] = Object.freeze<VisibilityRule[]>([
 		keys: ['image_repository'],
 		when: (raw, route) => onStack(raw, route) && raw.image_source === 'custom',
 	},
-	// A local package is a source of its own, whatever the update servers say
-	// (campaign C4 S3: offered only when air-gapped, switching back dropped it).
-	{ keys: ['ontology_source'], when: () => true },
 	// The public address (DEDALO_HOST): asked where no web site derives it.
 	{ keys: ['public_host'], when: publicAsked },
 	{ keys: ['public_protocol'], when: publicHostGiven },
@@ -686,6 +776,7 @@ export function visibleKeys(raw: Readonly<Record<string, unknown>>): ReadonlySet
 export function previewPlan(input: ScreenModelInput): InstallPlan {
 	return buildInstallPlan(input.raw, {
 		priorEnv: input.priorEnv,
+		projectConfig: input.projectConfig,
 		ontologyCatalog: input.catalogs.ontology.catalog ?? undefined,
 	});
 }
@@ -960,9 +1051,29 @@ function routeScreen(ctx: Ctx, frame: Frame): Screen {
 			// role, media, socket), so it is asked WITH the route.
 			ctx.route === 'production' ? ask(ctx, 'route', 'instance', 'text', { required: true }) : null,
 			ctx.route === 'trial' ? acknowledge(ctx, 'route.trial_no_media_protection') : null,
+			...projectQuestions(ctx),
 		]),
 		help: [HELP_LINKS.guide, HELP_LINKS.reference],
 	});
+}
+
+/** New or existing project — and, for an existing one, where its records and settings are. */
+function projectQuestions(ctx: Ctx): Question[] {
+	return [
+		ask(ctx, 'route', 'project', 'choice', {
+			options: vocabularyOptions(PROJECTS, OPTION_TEXT.project),
+		}),
+		ask(ctx, 'route', 'project_source', 'choice', {
+			options: vocabularyOptions(PROJECT_SOURCES, OPTION_TEXT.project_source),
+		}),
+		ask(ctx, 'route', 'project_backup', 'text', { required: true }),
+		ask(ctx, 'route', 'project_config', 'choice', {
+			options: vocabularyOptions(PROJECT_CONFIGS, OPTION_TEXT.project_config),
+		}),
+		ask(ctx, 'route', 'project_config_path', 'text', { required: true }),
+		ask(ctx, 'route', 'project_no_media', 'confirm'),
+		...when(ctx.route === 'developer', ask(ctx, 'route', 'media_path', 'text')),
+	];
 }
 
 /** A row's notice level. */
@@ -1044,6 +1155,7 @@ function vocabularyOptions(
 
 /** The database screen's notice: what the installer creates, or what must exist. */
 function databaseNotice(ctx: Ctx): Notice {
+	if (projectInPlace(ctx.answers)) return { level: 'info', text: NOTICE_TEXT.projectDatabase };
 	const creates = ctx.route === 'production' && ctx.answers.db_mode === 'create';
 	return {
 		level: 'info',
@@ -1061,7 +1173,10 @@ function databaseScreen(ctx: Ctx, frame: Frame): Screen {
 			ask(ctx, 'database', 'db_hostname', 'text'),
 			ask(ctx, 'database', 'db_port', 'text'),
 			ask(ctx, 'database', 'db_socket', 'text', { emptyAllowed: true }),
-			ask(ctx, 'database', 'db_database', 'text', { required: true }),
+			ask(ctx, 'database', 'db_database', 'text', {
+				required: true,
+				...(projectInPlace(ctx.answers) ? textOf('db_database_project') : {}),
+			}),
 			ask(ctx, 'database', 'db_username', 'text', { required: true }),
 			askSecret(ctx, 'database', 'db_password', true),
 		]),
@@ -1545,22 +1660,37 @@ function catalogNotices(catalog: InstallCatalogs['ontology']): Notice[] {
 			];
 }
 
+/** The ontologies an existing project already carries, typed (a local one is in no catalog). */
+function keptOntologiesQuestion(ctx: Ctx): Question {
+	return ask(ctx, 'ontologies', 'ontologies', 'text', {
+		...textOf('ontologies_kept'),
+		value: ctx.answers.ontologies.join(','),
+		default: '',
+		required: true,
+	});
+}
+
 function ontologiesScreen(ctx: Ctx, frame: Frame): Screen {
 	const airGapped = ctx.answers.update_servers === 'none';
+	const existing = existingProject(ctx.answers);
 	return screen('ontologies', frame, {
+		...(existing ? { description: NOTICE_TEXT.projectOntologies } : {}),
 		questions: shown(ctx, [
 			ask(ctx, 'ontologies', 'update_servers', 'choice', { options: updateServerOptions(ctx) }),
 			ask(ctx, 'ontologies', 'ontology_source', 'text', { emptyAllowed: true }),
-			ontologiesQuestion(ctx),
+			existing ? keptOntologiesQuestion(ctx) : ontologiesQuestion(ctx),
 		]),
-		notices: [
-			...when<Notice>(airGapped, { level: 'warn', text: NOTICE_TEXT.airGapped }),
-			...when<Notice>(airGapped && ctx.answers.ontology_source === '', {
-				level: 'info',
-				text: NOTICE_TEXT.onlyOh,
-			}),
-			...catalogNotices(ctx.input.catalogs.ontology),
-		],
+		// Nothing is installed into an existing project: no catalog is offered for it.
+		notices: existing
+			? []
+			: [
+					...when<Notice>(airGapped, { level: 'warn', text: NOTICE_TEXT.airGapped }),
+					...when<Notice>(airGapped && ctx.answers.ontology_source === '', {
+						level: 'info',
+						text: NOTICE_TEXT.onlyOh,
+					}),
+					...catalogNotices(ctx.input.catalogs.ontology),
+				],
 	});
 }
 
@@ -1675,7 +1805,12 @@ function thesauriScreen(ctx: Ctx, frame: Frame): Screen {
 // ── languages, publication, mail, administrator ──────────────────────────────
 
 function languagesScreen(ctx: Ctx, frame: Frame): Screen {
-	const picked = ctx.plan.langConfig.projectsDefaultLangs;
+	// An existing project's languages are its own: nothing is preselected, so no new
+	// project's default can be accepted for one.
+	const existing = existingProject(ctx.answers);
+	const picked = existing ? (ctx.answers.langs ?? []) : ctx.plan.langConfig.projectsDefaultLangs;
+	const own = (value: string | undefined): Partial<Question> =>
+		existing ? { value: value ?? null, default: null, required: true } : {};
 	const langOptions = Object.entries(INSTALL_LANG_CATALOG).map(([code, label]) => ({
 		...plainOption(code, label, code),
 		selected: picked.includes(code),
@@ -1689,14 +1824,17 @@ function languagesScreen(ctx: Ctx, frame: Frame): Screen {
 				options: langOptions,
 				value: [...picked],
 				required: true,
+				...(existing ? { default: [] } : {}),
 			}),
 			ask(ctx, 'languages', 'app_lang_default', 'choice', {
 				options: defaultOptions,
 				value: ctx.plan.langConfig.applicationLangsDefault,
+				...own(ctx.answers.app_lang_default),
 			}),
 			ask(ctx, 'languages', 'data_lang_default', 'choice', {
 				options: defaultOptions,
 				value: ctx.plan.langConfig.dataLangDefault,
+				...own(ctx.answers.data_lang_default),
 			}),
 		]),
 	});
@@ -1784,12 +1922,23 @@ function mailScreen(ctx: Ctx, frame: Frame): Screen {
 }
 
 function administratorScreen(ctx: Ctx, frame: Frame): Screen {
+	const current = rootPasswordIsCurrent(ctx.answers);
+	const root = askSecret(ctx, 'administrator', 'root_password', false);
 	return screen('administrator', frame, {
-		questions: shown(ctx, [askSecret(ctx, 'administrator', 'root_password', false)]),
-		notices: passwordFeedback('').rules.map((rule) => ({
-			level: 'info' as const,
-			text: `rule: ${rule.text}`,
-		})),
+		...(current ? { description: NOTICE_TEXT.projectAdministrator } : {}),
+		questions: shown(ctx, [
+			askSecret(ctx, 'administrator', 'v6_information', true),
+			askSecret(ctx, 'administrator', 'v6_info_key', true),
+			ask(ctx, 'administrator', 'reset_root_password', 'confirm'),
+			current ? { ...root, ...textOf('root_password_current'), current } : root,
+		]),
+		// The policy judges a NEW password only.
+		notices: current
+			? []
+			: passwordFeedback('').rules.map((rule) => ({
+					level: 'info' as const,
+					text: `rule: ${rule.text}`,
+				})),
 	});
 }
 
@@ -1861,7 +2010,7 @@ const BUILDERS: Readonly<Record<ScreenId, (ctx: Ctx, frame: Frame) => Screen>> =
  */
 export function buildScreens(input: ScreenModelInput): Screen[] {
 	const ctx = context(input);
-	const ids = SCREEN_ORDER[ctx.route ?? 'production'];
+	const ids = screenOrder(input.raw);
 	return ids.map((id, index) => BUILDERS[id](ctx, { index: index + 1, count: ids.length }));
 }
 
@@ -2091,6 +2240,16 @@ const VOIDED_BY: Readonly<Partial<Record<keyof InstallAnswers, readonly string[]
 	{ public_host: ['public_host_keep_private'] },
 );
 
+/** What a new project chooses and an existing one already has (applyAnswer voids them on a switch). */
+const PROJECT_OWN: readonly (keyof InstallAnswers)[] = Object.freeze([
+	'ontologies',
+	'langs',
+	'app_lang_default',
+	'data_lang_default',
+	'db_database',
+	'db_username',
+]);
+
 /** The multi-selects whose ticks map to more than their own key. */
 const SELECTION_APPLIERS: Readonly<
 	Partial<
@@ -2107,10 +2266,14 @@ const SELECTION_APPLIERS: Readonly<
 
 /** Drop every answer whose question is not visible any more (see the header). */
 function prune(raw: Record<string, unknown>): Record<string, unknown> {
-	const visible = visibleKeys(raw);
-	for (const key of Object.keys(raw)) {
-		const known = (INSTALL_ANSWER_KEYS as readonly string[]).includes(key);
-		if (known && !visible.has(key) && FLAGS_ONLY_ANSWER_KEYS[key] === undefined) delete raw[key];
+	// Dropping one answer can hide another's question: until nothing changes.
+	for (let before = -1; before !== Object.keys(raw).length; ) {
+		before = Object.keys(raw).length;
+		const visible = visibleKeys(raw);
+		for (const key of Object.keys(raw)) {
+			const known = (INSTALL_ANSWER_KEYS as readonly string[]).includes(key);
+			if (known && !visible.has(key) && FLAGS_ONLY_ANSWER_KEYS[key] === undefined) delete raw[key];
+		}
 	}
 	return raw;
 }
@@ -2131,11 +2294,23 @@ export function applyAnswer(
 	const value = answerValueOf(question, response);
 	const choice = CHOICE_APPLIERS[key];
 	const special = SELECTION_APPLIERS[key];
-	for (const voided of VOIDED_BY[key] ?? []) Reflect.deleteProperty(next, voided);
+	for (const voided of voidedBy(raw, key, value)) Reflect.deleteProperty(next, voided);
 	if (choice !== undefined) choice(next, value);
-	else if (special === undefined) setOrDefault(next, question, key, value);
+	else if (special === undefined || question.kind !== 'multi')
+		setOrDefault(next, question, key, value);
 	else special(next, question, value as string[]);
 	return prune(next);
+}
+
+/** The answers that `key` = `value` makes meaningless. */
+function voidedBy(
+	raw: Readonly<Record<string, unknown>>,
+	key: keyof InstallAnswers,
+	value: unknown,
+): readonly string[] {
+	// "Install these" and "the project has these" are different answers: neither becomes the other.
+	const changed = key === 'project' && existingProject(raw) !== (value === 'existing');
+	return [...(VOIDED_BY[key] ?? []), ...(changed ? PROJECT_OWN : [])];
 }
 
 /** Does this question's answer go into the raw answers (never a secret, never an acknowledgement)? */
@@ -2227,10 +2402,11 @@ function thesauriLine(plan: InstallPlan, input: ScreenModelInput): string {
 /** The optional services' review lines (off, or where + tested/acknowledged). */
 function serviceLines(a: InstallAnswers, input: ScreenModelInput): ReviewLine[] {
 	const publication = `${a.mysql_database} @ ${a.mysql_hostname} · ${serviceVerdict(input, 'diffusion', 'publication')}`;
+	const off = configCarried(a) ? REVIEW_TEXT.carried : REVIEW_TEXT.off;
 	const mail = `${a.smtp_host} · ${serviceVerdict(input, 'mailer', 'mail')}`;
 	return [
-		{ label: REVIEW_TEXT.publication, value: a.diffusion ? publication : REVIEW_TEXT.off },
-		{ label: REVIEW_TEXT.mail, value: a.mailer ? mail : REVIEW_TEXT.off },
+		{ label: REVIEW_TEXT.publication, value: a.diffusion ? publication : off },
+		{ label: REVIEW_TEXT.mail, value: a.mailer ? mail : off },
 	];
 }
 
@@ -2240,12 +2416,13 @@ function pathValue(value: string): string {
 }
 
 /** The administrator line (every route sets the root password here). */
-function adminLines(input: ScreenModelInput): ReviewLine[] {
+function adminLines(a: InstallAnswers, input: ScreenModelInput): ReviewLine[] {
+	const given = rootPasswordIsCurrent(a) ? REVIEW_TEXT.passwordChecked : REVIEW_TEXT.passwordSet;
 	const set = input.secretsGiven.root_password === true;
 	return [
 		{
 			label: REVIEW_TEXT.admin,
-			value: set ? REVIEW_TEXT.passwordSet : REVIEW_TEXT.passwordMissing,
+			value: set ? given : REVIEW_TEXT.passwordMissing,
 		},
 	];
 }
@@ -2332,10 +2509,38 @@ function devCertificateLines(plan: InstallPlan): ReviewLine[] {
 	];
 }
 
+/** An existing project: where its records and its settings come from. */
+function projectLines(a: InstallAnswers): ReviewLine[] {
+	if (!existingProject(a)) return [];
+	const records = projectInPlace(a) ? REVIEW_TEXT.projectInPlace : a.project_backup;
+	const settings =
+		a.project_config_path === '' ? REVIEW_TEXT.projectAnswers : a.project_config_path;
+	return [
+		{ label: REVIEW_TEXT.project, value: REVIEW_TEXT.projectExisting(records) },
+		{ label: REVIEW_TEXT.projectSettings, value: settings },
+	];
+}
+
 /** One Review line. */
 export interface ReviewLine {
 	label: string;
 	value: string;
+}
+
+/** The ontologies: a new project's to install, an existing one's own (named, or in its settings). */
+function ontologiesValue(plan: InstallPlan): string {
+	const a = plan.answers;
+	if (configCarried(a)) return REVIEW_TEXT.carried;
+	const tlds = existingProject(a)
+		? a.ontologies
+		: (plan.ontologyRequest?.items ?? []).map((item) => item.tld);
+	return tlds.join(', ') || '—';
+}
+
+function languagesValue({ answers, langConfig: lang }: InstallPlan): string {
+	return configCarried(answers)
+		? REVIEW_TEXT.carried
+		: `${lang.projectsDefaultLangs.join(', ')} · data ${lang.dataLangDefault} · interface ${lang.applicationLangsDefault}`;
 }
 
 /**
@@ -2344,18 +2549,17 @@ export interface ReviewLine {
  */
 export function reviewLines(plan: InstallPlan, input: ScreenModelInput): ReviewLine[] {
 	const a = plan.answers;
-	const lang = plan.langConfig;
-	const ontologies = (plan.ontologyRequest?.items ?? []).map((item) => item.tld).join(', ');
 	return [
 		{ label: REVIEW_TEXT.route, value: a.route },
 		...when(a.instance !== '', { label: REVIEW_TEXT.instance, value: a.instance }),
+		...projectLines(a),
 		{ label: REVIEW_TEXT.database, value: databaseLine(a) },
-		{ label: REVIEW_TEXT.ontologies, value: ontologies || '—' },
-		{ label: REVIEW_TEXT.thesauri, value: thesauriLine(plan, input) },
+		{ label: REVIEW_TEXT.ontologies, value: ontologiesValue(plan) },
 		{
-			label: REVIEW_TEXT.languages,
-			value: `${lang.projectsDefaultLangs.join(', ')} · data ${lang.dataLangDefault} · interface ${lang.applicationLangsDefault}`,
+			label: REVIEW_TEXT.thesauri,
+			value: existingProject(a) ? REVIEW_TEXT.projectThesauri : thesauriLine(plan, input),
 		},
+		{ label: REVIEW_TEXT.languages, value: languagesValue(plan) },
 		...serviceLines(a, input),
 		{ label: REVIEW_TEXT.media, value: pathValue(a.media_path) },
 		// The developer route's socket is the listener plan's (answered, kept or the entity's).
@@ -2363,9 +2567,11 @@ export function reviewLines(plan: InstallPlan, input: ScreenModelInput): ReviewL
 		...hostLines(a, input),
 		{ label: REVIEW_TEXT.publicAddress, value: publicAddressValue(a, input) },
 		...devListenerLines(plan),
-		...adminLines(input),
+		...adminLines(a, input),
 		{ label: REVIEW_TEXT.steps, value: plan.steps.join(', ') },
 		{ label: REVIEW_TEXT.envKeys, value: plan.envKeys.join(', ') },
 		{ label: REVIEW_TEXT.sameAs, value: sameAsCommand(a) },
 	];
 }
+
+export const __test = { screenOrder };

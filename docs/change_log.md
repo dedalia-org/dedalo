@@ -57,6 +57,16 @@ Merged since the last release; these ship with the next one.
 
 #### Added
 
+- **"The installer can install a project that already has a v7 database: one migrated from v6, or moved from another server."**
+
+    Choose **Existing project** on the first screen, or give `--project existing` (not on the trial route). The project's records come from a backup file or from the database where it is. Its settings come from a v7 `.env`, from a v6 configuration directory, or from your answers. Passwords stored by v6 are converted, so users keep theirs.
+
+    No seed, ontology or thesaurus is installed. A database in place is checked and backed up before anything changes in it, and `--abort` never deletes the project's records. The media must already be in its folder: the installer checks it and never copies or changes it.
+
+    **Update data** stays a separate action in Maintenance. The installer says when it is due.
+
+    See [An existing project](./install/installer_reference.md#an-existing-project) and [Migrating a v6 install to v7](./install/migrating_from_v6.md#61-do-not-run-the-installer).
+
 - **When the export files belong to another installation, for example after renaming the database, the root user can fix it from Maintenance.**
 
     After renaming the database, or copying the private directory from another instance, every export failed with "The export storage directory is not usable", and the only way out was a command on the server.
@@ -64,6 +74,14 @@ Merged since the last release; these ship with the next one.
     **Maintenance → Tool storage** now shows the directory where exports are kept and what is wrong with it. If it belongs to another installation, the root user can set the old content aside and start a new store, without a restart. Nothing is deleted: the old files stay on the server until you remove them. The action is refused if the directory was being written to in the last hour, because another installation may be using it. See [troubleshooting](./install/troubleshooting.md#the-export-storage-directory-is-not-usable).
 
     Wire contract: `WC-2026-12-28-maintenance-tool-stores-widget`.
+
+#### Fixed
+
+- **"The installer no longer suggests using a database that already holds a project, and never finishes with a root password that cannot log in."**
+
+    When the database already existed, the installer suggested `--db-mode existing` without saying that the database must be **empty**, and then refused it later. The messages now say so. If the database holds a Dédalo project, they tell you to keep it and to install it with `--project existing` ([An existing project](./install/installer_reference.md#an-existing-project)).
+
+    The last step of the installer also accepted any stored root password, including a Dédalo v6 value that v7 cannot use to log in. It now requires a password in the v7 format.
 
 ### For developers
 

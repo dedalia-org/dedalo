@@ -65,6 +65,8 @@ export interface RunRequest {
 	readonly argv: readonly string[];
 	/** Text written to stdin (secrets travel only here). */
 	readonly stdin?: string;
+	/** A file this process holds open, as the child's stdin (project_files.ts); never with `stdin`. */
+	readonly stdinFd?: number;
 	/**
 	 * The stdin AS THE REVIEW SHOWED IT (execute.ts stdinShown: a text verbatim, secrets
 	 * by key) — never a secret value. Not fed to the child: the recording runner logs it,
@@ -256,7 +258,9 @@ export function killProcessGroup(pid: number): void {
 }
 
 /** Write stdin (if any) and close it. */
-function feedStdin(child: Subprocess<'pipe', 'pipe', 'pipe'>, text: string | undefined): void {
+function feedStdin(child: Subprocess, text: string | undefined): void {
+	// A file is the child's own stdin already.
+	if (typeof child.stdin !== 'object' || child.stdin === null) return;
 	if (text !== undefined) child.stdin.write(text);
 	child.stdin.end();
 }
@@ -329,7 +333,7 @@ export function systemRunner(options: {
 			const child = Bun.spawn([...request.argv], {
 				cwd: request.cwd ?? '/',
 				env: childEnv(request),
-				stdin: 'pipe',
+				stdin: request.stdinFd ?? 'pipe',
 				stdout: 'pipe',
 				stderr: 'pipe',
 				// setsid(): no controlling terminal, own process group (RCX-088).
@@ -515,7 +519,7 @@ function logEntry(request: RunRequest): RecordedRequest {
 		argv: [...request.argv],
 		cwd: request.cwd ?? null,
 		env: { ...(request.env ?? {}) },
-		stdin: request.stdin !== undefined,
+		stdin: request.stdin !== undefined || request.stdinFd !== undefined,
 		stdinShown: request.stdinShown ?? null,
 		stdinSha256: textStdinSha256(request),
 	};

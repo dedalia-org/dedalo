@@ -51,12 +51,21 @@ export const LOG_FILE = 'install.log';
 export const PLAN_SCHEMA = 'dedalo.install.plan/1';
 export const STATE_SCHEMA = 'dedalo.install.state/1';
 
-export type SecretKey = 'db_password' | 'mysql_password' | 'smtp_pass' | 'root_password';
+export type SecretKey =
+	| 'db_password'
+	| 'mysql_password'
+	| 'smtp_pass'
+	| 'root_password'
+	| 'v6_information'
+	| 'v6_info_key';
 export const SECRET_KEYS: readonly SecretKey[] = Object.freeze([
 	'db_password',
 	'mysql_password',
 	'smtp_pass',
 	'root_password',
+	// An existing project from v6: what its v6 passwords are read with (existing_project.ts).
+	'v6_information',
+	'v6_info_key',
 ]);
 export type Secrets = Partial<Record<SecretKey, string>>;
 
@@ -174,18 +183,26 @@ export function plainAnswers(answers: InstallAnswers): Partial<InstallAnswers> {
 	return plain as Partial<InstallAnswers>;
 }
 
+/** Which secrets were given — never what they are. */
+function suppliedFlags(secrets: Secrets): PlanFile['secrets_supplied'] {
+	const given = (key: keyof Secrets): boolean => (secrets[key] ?? '') !== '';
+	return {
+		db_password: given('db_password'),
+		mysql_password: given('mysql_password'),
+		smtp_pass: given('smtp_pass'),
+		root_password: given('root_password'),
+		v6_information: given('v6_information'),
+		v6_info_key: given('v6_info_key'),
+	};
+}
+
 /** THE ONE plan-file constructor. */
 export function buildPlanFile(plan: InstallPlan, secretsSupplied: Secrets): PlanFile {
 	const body: Omit<PlanFile, 'plan_hash' | 'created_at'> = {
 		schema: PLAN_SCHEMA,
 		engine_version: formatVersion(DEDALO_DATA_VERSION),
 		answers: plainAnswers(plan.answers),
-		secrets_supplied: {
-			db_password: (secretsSupplied.db_password ?? '') !== '',
-			mysql_password: (secretsSupplied.mysql_password ?? '') !== '',
-			smtp_pass: (secretsSupplied.smtp_pass ?? '') !== '',
-			root_password: (secretsSupplied.root_password ?? '') !== '',
-		},
+		secrets_supplied: suppliedFlags(secretsSupplied),
 		steps: [...plan.steps],
 		hierarchies: [...plan.hierarchies],
 		ontology_request: plannedOntologyRequest(plan.ontologyRequest),
@@ -193,7 +210,7 @@ export function buildPlanFile(plan: InstallPlan, secretsSupplied: Secrets): Plan
 		env_keys: [...plan.envKeys],
 		env_entries: plan.env
 			.flatMap((section) => section.entries)
-			.filter((entry) => !Object.hasOwn(ENV_SECRET_KEYS, entry.key))
+			.filter((entry) => entry.carried !== true && !Object.hasOwn(ENV_SECRET_KEYS, entry.key))
 			.map((entry) => ({ key: entry.key, value: entry.value })),
 		notes: [...plan.notes],
 		warnings: [...plan.warnings],
@@ -314,6 +331,8 @@ export interface InstallCreated {
 	/** Written when the seed step STARTS (intent): from then on every object is the install's. */
 	seed_started: boolean;
 	seed_restored: boolean;
+	/** An existing project in place: the file name of the backup made before anything else is written to it. */
+	project_backup?: string;
 	/** The media tree directories check_directories created (absolute; C3-9). Optional on an older record. */
 	media_tree?: string[];
 	/**

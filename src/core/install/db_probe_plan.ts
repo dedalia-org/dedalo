@@ -19,8 +19,13 @@ export function pgConnFromOptions(o: Record<string, unknown>): DbConnDescriptor 
 		user: String(o.db_username ?? ''),
 		password: String(o.db_password ?? ''),
 		socket: o.db_socket ? String(o.db_socket) : undefined,
+		...osUserOf(o),
 	};
 }
+
+/** The account that runs psql, when it is not this process's own (peer login). */
+const osUserOf = (o: Record<string, unknown>): Pick<DbConnDescriptor, 'osUser'> =>
+	o.db_os_user ? { osUser: String(o.db_os_user) } : {};
 
 /**
  * A PROBE ANSWER, not a refusal: "the server is unreachable" is the successful
@@ -34,6 +39,8 @@ export interface DbProbeResult {
 	can_connect: boolean;
 	db_exists: boolean;
 	can_create: boolean;
+	/** libpq's words for a target that failed while the server answers (it may exist and refuse). */
+	refused?: string;
 	msg: string;
 }
 
@@ -68,6 +75,7 @@ export function classifyDbProbe(
 			can_connect: true,
 			db_exists: false,
 			can_create: true,
+			refused: target.stderr,
 			msg: `Server reachable but database '${database}' does not exist — create it (empty) and retry`,
 		};
 	}

@@ -125,6 +125,7 @@ export const TRIAL_NGINX_VOLUMES: readonly string[] = Object.freeze([
 export const ENGINE_VOLUMES: readonly string[] = Object.freeze(
 	['private', 'media', 'socket', 'client', 'backups'].map((name) => `${STACK_PROJECT}_${name}`),
 );
+export const MEDIA_VOLUME = `${STACK_PROJECT}_media`;
 export const DATABASE_VOLUME = `${STACK_PROJECT}_pgdata`;
 /** The volume whose presence means "an instance exists here". */
 export const PRIVATE_VOLUME = `${STACK_PROJECT}_private`;

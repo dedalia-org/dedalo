@@ -5,14 +5,14 @@
 	"lengthCap": 100,
 	"root": "src + tools/*/server",
 	"summary": {
-		"files": 1584,
-		"functions": 31598,
+		"files": 1595,
+		"functions": 31971,
 		"functionsOverCap": 1226,
 		"filesOverCap": 401,
 		"functionsOverLength": 190,
 		"filesOverLength": 105,
 		"complexityExcess": 6757,
-		"lengthExcess": 12557
+		"lengthExcess": 12556
 	},
 	"ledger": [
 		{
@@ -778,6 +778,14 @@
 			"functionsOverLength": 190,
 			"complexityExcess": 6757,
 			"lengthExcess": 12557
+		},
+		{
+			"generated": "2026-12-29",
+			"functionsOverCap": 1226,
+			"filesOverCap": 401,
+			"functionsOverLength": 190,
+			"complexityExcess": 6757,
+			"lengthExcess": 12556
 		}
 	],
 	"files": {
@@ -1213,7 +1221,7 @@
 		"src/core/files/zip.ts": 272,
 		"src/core/identify/criteria.ts": 102,
 		"src/core/identify/match.ts": 136,
-		"src/core/install/config_persist.ts": 128,
+		"src/core/install/config_persist.ts": 127,
 		"src/core/install/media_tree.ts": 135,
 		"src/core/install/ui/lifecycle.ts": 102,
 		"src/core/media/engine/probe.ts": 103,
@@ -1361,8 +1369,8 @@
 			"24": 2,
 			"25": 3,
 			"26": 2,
-			"27": 1,
-			"28": 4,
+			"27": 2,
+			"28": 3,
 			"29": 4,
 			"32": 5,
 			"33": 1,

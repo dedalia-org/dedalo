@@ -18,13 +18,7 @@ import { afterAll, describe, expect, test } from 'bun:test';
 import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import {
-	mergeMigratedEnv,
-	migratedEnvLine,
-	type PlannedKey,
-	planV6Migration,
-	unresolvedBootCriticalKeys,
-} from '../../scripts/lib/v6_config_migration.ts';
+import { mergeMigratedEnv } from '../../scripts/lib/v6_config_migration.ts';
 import {
 	EnvValueRefusal,
 	formatEnvValue,
@@ -34,6 +28,12 @@ import {
 import { encodeEnvValue, V6_MIGRATION } from '../../src/config/migration_map.ts';
 import { type DefineRecord, extractDefines } from '../../src/config/php_defines.ts';
 import { updateServerNotices } from '../../src/config/update_hosts.ts';
+import {
+	migratedEnvLine,
+	type PlannedKey,
+	planV6Migration,
+	unresolvedBootCriticalKeys,
+} from '../../src/config/v6_config_migration.ts';
 import {
 	OFFICIAL_CODE_SERVER,
 	OFFICIAL_ONTOLOGY_SERVER,

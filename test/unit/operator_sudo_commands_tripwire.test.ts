@@ -690,6 +690,12 @@ const EXEMPT: Readonly<Record<string, string>> = {
 		'developer route: the system CA tools (no instance dir exists)',
 	'src/core/install/dev_serve.ts': 'developer route: `sudo … --resume` of the installer',
 	'src/core/install/install_probe_client.ts': 'a comment on a sudo-run installer (no command)',
+	'src/core/install/host/production/identity_rules.ts':
+		'production: groupadd / usermod of the service account (no file of the instance is named)',
+	'src/core/install/host/production/database.ts':
+		'`sudo -u postgres dropdb|dropuser` of what a kept database left: PostgreSQL’s account, never root',
+	'src/core/install/project_media.ts':
+		'chown -R / chmod -R of the project’s media: neither follows a link inside the tree, and neither runs a file',
 	'src/core/install/host/production/tls.ts':
 		'the system CA tools (update-ca-certificates / update-ca-trust)',
 	'src/core/install/host/tls_trust.ts':
@@ -1022,6 +1028,9 @@ const BOOTSTRAP_SPELLINGS: readonly string[] = [
 	'sudo sh install.sh --release \\"$URL\\" --release-sha256 \\"$SHA\\" -- --route production --instance @@INSTANCE@@ --refresh-units',
 	'sudo --preserve-env=DEDALO_INSTALL_ROOT_PASSWORD sh install.sh -- --route production --instance archive --entity archive --server-name archive.example.org --letsencrypt-email it@example.org --execute',
 	'sudo --preserve-env=DEDALO_INSTALL_ROOT_PASSWORD sh install.sh -- --route production --instance prado --entity prado --server-name dedalo.example.org --letsencrypt-email it@example.org --execute',
+	// An existing project (installer_reference.md, migrating_from_v6.md).
+	'sudo --preserve-env=DEDALO_INSTALL_ROOT_PASSWORD sh install.sh -- --route production --instance prado --server-name dedalo.example.org --letsencrypt-email ops@example.org --project existing --project-backup /srv/transfer/dedalo_prado.custom.backup --project-config v7_env --project-config-path /srv/transfer/.env --media-path /data/media --execute',
+	'sudo --preserve-env=DEDALO_INSTALL_ROOT_PASSWORD sh install.sh -- --route production --instance prado --server-name dedalo.example.org --letsencrypt-email ops@example.org --project existing --project-backup /srv/transfer/dedalo_v6_migrated.custom.backup --project-config v6_config --project-config-path /srv/transfer/dedalo_v6/config --media-path /data/media --execute',
 	'sudo sh install.sh --route production --instance <i> --abort --confirm-database dedalo_<i>',
 	'sudo --preserve-env=DEDALO_INSTALL_ROOT_PASSWORD sh install.sh -- --route production --instance vmtest --entity vmtest --server-name dedalo-vm.test --tls local_ca --execute',
 ];

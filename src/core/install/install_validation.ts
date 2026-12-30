@@ -48,6 +48,7 @@ import { unixSocketLengthProblem } from '../../config/unix_socket.ts';
 import { identifiableOrigin, isBareOrigin } from '../resolve/public_reach_rule.ts';
 import { DEV_TLS_MODES, type DevListenerPlan } from './dev_listener.ts';
 import { ENTITY_PATTERN } from './entity_name.ts';
+import { configCarried, existingProject, projectErrors } from './existing_project.ts';
 import {
 	acceptedImageVersions,
 	devHasNoImageMessage,
@@ -96,12 +97,18 @@ type Problems = FieldError[];
 
 const problem = (key: string, message: string): FieldError => ({ key, message });
 
+function requiredKeys(a: InstallAnswers): (keyof InstallAnswers)[] {
+	return [
+		'db_database',
+		...(peerRole(a) ? [] : (['db_username'] as const)),
+		// An existing project's entity is in its carried configuration (existing_project.ts).
+		...(configCarried(a) ? [] : (['entity'] as const)),
+	];
+}
+
 /** The required answers: empty → "<key> is required". */
 function requiredErrors(a: InstallAnswers, problems: Problems): void {
-	const keys = peerRole(a)
-		? (['db_database', 'entity'] as const)
-		: (['db_database', 'db_username', 'entity'] as const);
-	for (const key of keys) {
+	for (const key of requiredKeys(a)) {
 		if (a[key] === '') problems.push(problem(key, `${key} is required`));
 	}
 	// An empty host would persist a DISABLED mailer — refuse the contradiction.
@@ -294,10 +301,12 @@ function vocabularyErrors(a: InstallAnswers, problems: Problems): void {
 
 /** The time zone and locale the runtime must understand. */
 function localeErrors(a: InstallAnswers, problems: Problems): void {
-	if (!validTimeZone(a.timezone)) {
+	// An existing project's missing one is refused as required, or carried (existing_project.ts).
+	const judged = (value: string): boolean => !(existingProject(a) && value === '');
+	if (judged(a.timezone) && !validTimeZone(a.timezone)) {
 		problems.push(problem('timezone', `timezone '${a.timezone}' is not a valid IANA time zone`));
 	}
-	if (!validLocale(a.locale)) {
+	if (judged(a.locale) && !validLocale(a.locale)) {
 		problems.push(problem('locale', `locale '${a.locale}' is not a valid BCP 47 tag`));
 	}
 }
@@ -575,6 +584,7 @@ function productionHostErrors(a: InstallAnswers, problems: Problems): void {
 	serviceNameErrors(a, problems);
 	peerRoleErrors(a, problems);
 	for (const key of ['install_dir', 'backup_dir'] as const) reservedOverlapErrors(a, key, problems);
+	backupInsideInstallErrors(a, problems);
 }
 
 // ── the install folder and the service account (owner decisions 2026-10-12) ──
@@ -729,6 +739,21 @@ function reservedPlaces(a: InstallAnswers): string[] {
 	];
 	if (isAbsolute(a.unix_socket)) places.push(dirname(a.unix_socket));
 	return places;
+}
+
+/** The backups in a folder an --abort removes or a code update replaces. */
+function backupInsideInstallErrors(a: InstallAnswers, problems: Problems): void {
+	if (!isAbsolute(a.install_dir) || !isAbsolute(a.backup_dir)) return;
+	const place = ['private', 'dedalo']
+		.map((name) => `${a.install_dir}/${name}`)
+		.find((dir) => pathsOverlap(a.backup_dir, dir) && a.backup_dir !== a.install_dir);
+	if (place === undefined) return;
+	problems.push(
+		problem(
+			'backup_dir',
+			`backup_dir '${a.backup_dir}' is in ${place}, which --abort removes — choose a folder beside it, such as ${a.install_dir}/backups`,
+		),
+	);
 }
 
 /** `key`'s folder overlapping a reserved place. */
@@ -1173,6 +1198,7 @@ function hostErrors(a: InstallAnswers, problems: Problems): void {
 export function answerProblems(a: InstallAnswers): FieldError[] {
 	const problems: Problems = [];
 	routeErrors(a, problems);
+	problems.push(...projectErrors(a));
 	requiredErrors(a, problems);
 	connectionErrors(a, problems);
 	portErrors(a, problems);
@@ -1195,20 +1221,29 @@ export function validateAnswers(a: InstallAnswers, _notes: string[], errors: str
 	errors.push(...answerProblems(a).map((item) => item.message));
 }
 
+function passwordRequired(current: boolean): string {
+	const which = current ? "the project's current root password" : 'root password';
+	return `${which} is required (DEDALO_INSTALL_ROOT_PASSWORD, --secrets-stdin or --root-password)`;
+}
+
 /**
  * The root password's refusals. It is a PLAN INPUT of its own, never an answer
  * (an answers file never carries it): `required` when the run
  * will set it (a fresh terminal install); a supplied one is always held to THE
  * password policy — the same function set_root_pw refuses with (root_pw.ts).
+ * `current`: an existing project's own password (rootPasswordIsCurrent), which the
+ * run only checks: an older one may not meet today's policy, so only its presence
+ * is asked.
  */
-export function rootPasswordErrors(password: string | undefined, required: boolean): string[] {
+export function rootPasswordErrors(
+	password: string | undefined,
+	required: boolean,
+	current = false,
+): string[] {
 	if (password === undefined || password === '') {
-		return required
-			? [
-					'root password is required (DEDALO_INSTALL_ROOT_PASSWORD, --secrets-stdin or --root-password)',
-				]
-			: [];
+		return required ? [passwordRequired(current)] : [];
 	}
+	if (current) return [];
 	const failed = check_password(password).failed;
 	return failed === null ? [] : [`root password does not meet the password policy (${failed})`];
 }

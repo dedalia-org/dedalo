@@ -10,15 +10,16 @@
  * named (keptImages).
  */
 
+import { existingProject, mediaInPlace } from '../../existing_project.ts';
 import type { HostCommand, HostCtx, HostPlanCtx, HostStepDefinition } from '../contract.ts';
 import { executeCommands } from '../execute.ts';
-import { probeOk, ran, verdictOf } from '../production/common.ts';
+import { probeOk, probeText, ran, verdictOf } from '../production/common.ts';
 import { hostRefuse } from '../refuse.ts';
 import { pollUntil, rememberNewVolumes, stackCreated } from './common.ts';
 import { composeCommand, composeProbe, dockerProbe } from './compose.ts';
 import { stackFactsOf } from './facts.ts';
 import { certbotImage, postgresImage, serviceImages } from './images.ts';
-import { DATABASE_VOLUME, ENV_FILE, imageRefOf, stackFileOf } from './layout.ts';
+import { DATABASE_VOLUME, ENV_FILE, imageRefOf, MEDIA_VOLUME, stackFileOf } from './layout.ts';
 import { runningImageCtx } from './running_image.ts';
 import { removeVolumes, stackDown } from './volumes.ts';
 
@@ -62,9 +63,15 @@ async function runDatabase(ctx: HostCtx) {
 }
 
 /** Remove the volumes this install created — only with the database confirmed. */
-async function removeCreatedVolumes(ctx: HostCtx): Promise<string> {
+async function removeCreatedVolumes(ctx: HostCtx, keep: readonly string[]): Promise<string> {
 	const created = stackCreated(ctx);
-	if (created.volumes.length === 0) return '; no volume was created';
+	const kept = created.volumes.filter((name) => keep.includes(name));
+	created.volumes = created.volumes.filter((name) => !keep.includes(name));
+	const said =
+		kept.length === 0
+			? ''
+			: `; volumes KEPT, they may hold the project's records or media: ${kept.join(', ')} (a new install is refused while the database's is there: keep the backup file, then docker volume rm it and leave the media's)`;
+	if (created.volumes.length === 0) return said === '' ? '; no volume was created' : said;
 	if (ctx.confirmDatabase !== ctx.answers.db_database) {
 		hostRefuse(
 			'install.invalid_input',
@@ -73,7 +80,33 @@ async function removeCreatedVolumes(ctx: HostCtx): Promise<string> {
 	}
 	const names = [...created.volumes];
 	await removeVolumes(ctx, names, 'remove the volumes this install created');
-	return `; volumes removed: ${names.join(', ')}`;
+	return `; volumes removed: ${names.join(', ')}${said}`;
+}
+
+/**
+ * The volumes an abort leaves for an existing project: its media (the operator copied it
+ * in), and the database unless it is empty — asked before the stack goes down; no answer
+ * keeps it.
+ */
+async function projectVolumes(ctx: HostCtx): Promise<string[]> {
+	if (!existingProject(ctx.answers)) return [];
+	const { db_username: user, db_database: db } = ctx.answers;
+	const tables = await probeText(
+		ctx,
+		composeProbe(
+			ctx,
+			[
+				...['exec', '-T', 'postgres', 'psql', '-X', '-tA', '-U', user, '-d', db, '-c'],
+				"SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname NOT IN ('pg_catalog', 'information_schema', 'pg_toast')",
+			],
+			'database empty',
+			{ timeoutMs: 60_000 },
+		),
+	);
+	return [
+		...(mediaInPlace(ctx.answers) ? [MEDIA_VOLUME] : []),
+		...(tables.trim() === '0' ? [] : [DATABASE_VOLUME]),
+	];
 }
 
 /**
@@ -159,7 +192,8 @@ export const stack_database: HostStepDefinition = {
 	run: runDatabase,
 	intent: (ctx) => rememberNewVolumes(ctx, [DATABASE_VOLUME], stackFactsOf(ctx).volumes),
 	undo: async (ctx) => {
+		const keep = await projectVolumes(ctx);
 		await stackDown(ctx);
-		return `the stack is down${await removeCreatedVolumes(ctx)}; ${await keptImages(ctx)}`;
+		return `the stack is down${await removeCreatedVolumes(ctx, keep)}; ${await keptImages(ctx)}`;
 	},
 };

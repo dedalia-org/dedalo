@@ -140,6 +140,8 @@ function envProblem(plan: PlanFile, env: Readonly<Record<string, string>>): stri
 	const differing = plan.env_entries
 		.filter((entry) => env[entry.key] !== entry.value)
 		.map((entry) => entry.key);
+	const absent = plan.env_keys.filter((key) => env[key] === undefined);
+	if (absent.length > 0) return `.env lacks ${absent.join(', ')}`;
 	// No key OUTSIDE the plan is required (RCY-184: the retired DEDALO_SALT_STRING
 	// was, though nothing reads it — a prior one is kept, never demanded).
 	return differing.length > 0 ? `.env differs from the plan: ${differing.join(', ')}` : null;

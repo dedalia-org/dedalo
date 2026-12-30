@@ -36,6 +36,7 @@ import { parseEnvFile } from '../../src/config/env.ts';
 import { classifyLegacyKey, encodeEnvValue } from '../../src/config/migration_map.ts';
 import type { DefineRecord } from '../../src/config/php_defines.ts';
 import { readMediaAccessMode } from '../../src/config/readers.ts';
+import { __test as migration, planV6Migration } from '../../src/config/v6_config_migration.ts';
 import {
 	resolveMediaAccessModeDetail,
 	resolveModeSource,
@@ -244,7 +245,7 @@ describe('media protection: the real v6 fixture through the migration (E6)', () 
 	test('no OFF is planned, the mode key is not written, and the notice is raised', async () => {
 		const { extractDefines } = await import('../../src/config/php_defines.ts');
 		const { migratedEnvLine, planV6Migration } = await import(
-			'../../scripts/lib/v6_config_migration.ts'
+			'../../src/config/v6_config_migration.ts'
 		);
 		const dir = join(import.meta.dir, '../fixtures/v6_config');
 		const files = ['config.php', 'config_db.php', 'config_core.php', 'config_areas.php'].map(
@@ -274,9 +275,6 @@ describe('media protection: the real v6 fixture through the migration (E6)', () 
  */
 describe('media protection: the migration notice agrees with what is written (E6)', () => {
 	test('every literal shape: notice ⇔ no mode key planned', async () => {
-		const { legacyMediaProtectionNotice, planV6Migration } = await import(
-			'../../scripts/lib/v6_config_migration.ts'
-		);
 		const cases: Array<{ value: unknown; carried: string | null }> = [
 			{ value: true, carried: 'private' },
 			{ value: 'true', carried: 'private' },
@@ -298,7 +296,7 @@ describe('media protection: the migration notice agrees with what is written (E6
 			const planned = planV6Migration(records).planned.find(
 				(p) => p.key === 'DEDALO_MEDIA_ACCESS_MODE',
 			);
-			const notice = legacyMediaProtectionNotice(records);
+			const notice = migration.legacyMediaProtectionNotice(records);
 			expect({ value, written: planned?.value ?? null, notice: notice !== null }).toEqual({
 				value,
 				written: carried,

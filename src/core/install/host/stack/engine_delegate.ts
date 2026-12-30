@@ -31,6 +31,7 @@
  * still running.
  */
 
+import { configCarried, engineStepsSummary, existingProject } from '../../existing_project.ts';
 import { HOST_ONLY_ANSWER_KEYS, type InstallAnswers } from '../../install_plan.ts';
 import {
 	type ExecCommand,
@@ -49,6 +50,13 @@ import {
 	relay,
 	stillNeeded,
 } from '../production/engine_delegate.ts';
+import {
+	backupHandedOver,
+	dropStagedBackup,
+	PROJECT_ENGINE_TIMEOUT_MS,
+	STAGED_BACKUP,
+	stageBackup,
+} from '../project_files.ts';
 import { hostRefuse } from '../refuse.ts';
 import { databasePassword, rememberNewVolumes, stackCreated } from './common.ts';
 import { composeCommand, composeProbe, dockerCommand, dockerProbe } from './compose.ts';
@@ -66,7 +74,55 @@ const CHILD = ['dedalo', 'bun', 'run', 'scripts/install.ts'] as const;
 export function stackEngineAnswers(ctx: HostPlanCtx): Partial<InstallAnswers> {
 	const answers: Record<string, unknown> = { ...ctx.plan.answers };
 	for (const key of HOST_ONLY_ANSWER_KEYS) delete answers[key];
-	return { ...answers, engine_only: true } as Partial<InstallAnswers>;
+	return {
+		...answers,
+		engine_only: true,
+		// The copy in the private volume: no host path exists in the container (project_files.ts).
+		...(backupHandedOver(ctx.plan.answers) ? { project_backup: STAGED } : {}),
+	} as Partial<InstallAnswers>;
+}
+
+const STAGED = `/private/${STAGED_BACKUP}`;
+
+/** One shell line in a throw-away engine container, over the private volume. */
+function inPrivateVolume(
+	ctx: HostPlanCtx,
+	script: string,
+	label: string,
+	options: Partial<ExecCommand> = {},
+): ExecCommand {
+	return composeCommand(
+		ctx,
+		['run', '--rm', '-T', '--no-deps', 'dedalo', 'sh', '-c', script, STAGED],
+		label,
+		options,
+	);
+}
+
+/** Copy the project's backup into the private volume ([]: none to copy). */
+function stageCommands(ctx: HostPlanCtx): ExecCommand[] {
+	if (!backupHandedOver(ctx.answers)) return [];
+	return [
+		inPrivateVolume(
+			ctx,
+			'umask 077; cat > "$0.part" && mv -f "$0.part" "$0"',
+			"copy the project's backup into the private volume",
+			{
+				stdin: { file: ctx.answers.project_backup },
+				timeoutMs: PROJECT_ENGINE_TIMEOUT_MS,
+			},
+		),
+	];
+}
+
+function dropCommand(ctx: HostPlanCtx): ExecCommand {
+	return inPrivateVolume(ctx, 'rm -f "$0" "$0.part"', 'remove the copy of the backup');
+}
+
+/** Every command of the step, in order: what the Review lists and the run executes. */
+function stackEngineCommands(ctx: HostPlanCtx): ExecCommand[] {
+	const staged = stageCommands(ctx);
+	return [...staged, stackEngineCommand(ctx), ...(staged.length === 0 ? [] : [dropCommand(ctx)])];
 }
 
 /**
@@ -91,14 +147,15 @@ export function stackEngineCommand(ctx: HostPlanCtx, resume = false): ExecComman
 			'--events-jsonl',
 			...(resume ? ['--resume'] : []),
 		],
-		'the engine steps (seed, ontologies, thesauri, tools, root), inside the container',
+		`the engine steps (${engineStepsSummary(ctx.answers)}), inside the container`,
 		{
 			stdin: {
 				// the plan's own (the database password is the generated one)
 				secrets: engineSecretKeys(ctx.plan.answers),
 				with: { schema: REQUEST_SCHEMA, answers: stackEngineAnswers(ctx) },
+				...(configCarried(ctx.answers) ? { settings: true as const } : {}),
 			},
-			timeoutMs: 6 * 3600 * 1000,
+			timeoutMs: existingProject(ctx.answers) ? PROJECT_ENGINE_TIMEOUT_MS : 6 * 3600 * 1000,
 		},
 	);
 }
@@ -235,20 +292,29 @@ async function runStackEngine(ctx: HostCtx) {
 	await assertPinnedImage(ctx);
 	await refuseLiveContainer(ctx);
 	const status = await stackEngineStatus(ctx);
-	if (status?.outcome === 'complete') return ran('engine install already complete');
+	if (status?.outcome === 'complete') {
+		await dropStagedBackup(ctx, dropCommand(ctx));
+		return ran('engine install already complete');
+	}
+	const resumed = status?.exists === true;
+	await stageBackup(ctx, { stage: stageCommands(ctx), drop: dropCommand(ctx) }, status);
 	await runChild(
 		ctx,
-		stackEngineCommand(ctx, status?.exists === true),
+		stackEngineCommand(ctx, resumed),
 		'the engine steps failed',
 		`their record is in /private/install (volume ${PRIVATE_VOLUME}); the host install resumes them`,
 	);
+	await dropStagedBackup(ctx, dropCommand(ctx));
 	return ran('engine steps complete');
 }
 
 /** The child's own --abort (it refuses a sealed install). */
 async function undoStackEngine(ctx: HostCtx): Promise<string> {
 	const status = await stackEngineStatus(ctx);
-	if (status === null || !status.exists) return 'no engine record';
+	if (status === null || !status.exists) {
+		await dropStagedBackup(ctx, dropCommand(ctx));
+		return 'no engine record';
+	}
 	const command = composeCommand(
 		ctx,
 		[
@@ -269,6 +335,7 @@ async function undoStackEngine(ctx: HostCtx): Promise<string> {
 			stdin: {
 				secrets: ['db_password'],
 				with: abortRequest(stackEngineAnswers(ctx), ctx.created.served),
+				...(configCarried(ctx.answers) ? { settings: true as const } : {}),
 			},
 			timeoutMs: 3600 * 1000,
 		},
@@ -279,6 +346,7 @@ async function undoStackEngine(ctx: HostCtx): Promise<string> {
 		'the engine child refused its --abort',
 		'nothing before it was undone',
 	);
+	await dropStagedBackup(ctx, dropCommand(ctx));
 	return 'engine steps undone';
 }
 
@@ -286,9 +354,10 @@ export const stack_engine: HostStepDefinition = {
 	id: 'stack_engine',
 	privilege: 'operator',
 	kind: 'action',
-	needs: ['root_password', 'mysql_password', 'smtp_pass'],
-	label: () => 'the engine steps (seed, ontologies, thesauri, tools, root), inside the container',
-	commands: (ctx) => [stackEngineCommand(ctx)],
+	needs: ['root_password', 'mysql_password', 'smtp_pass', 'v6_information', 'v6_info_key'],
+	label: (plan) => `the engine steps (${engineStepsSummary(plan.answers)}), inside the container`,
+	commands: stackEngineCommands,
+	neverAdopt: ({ answers }) => backupHandedOver(answers),
 	verify: async (ctx) => {
 		const status = await stackEngineStatus(ctx);
 		return status?.outcome === 'complete'

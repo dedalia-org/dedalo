@@ -39,6 +39,8 @@ import {
 	summarizeMediaTreeReport,
 } from './media_tree.ts';
 import { installPrivateDir } from './paths.ts';
+import { type ProjectMediaPlace, projectMediaAt } from './project_media.ts';
+import { refuseInstall } from './refuse.ts';
 
 interface DirReport {
 	label: string;
@@ -62,6 +64,8 @@ export interface CheckDirectoriesOptions {
 	 * default stays `config.media.rootPath`.
 	 */
 	readonly mediaRoot?: string;
+	/** An existing project's media must be in place first (project_media.ts): refused before any write. */
+	readonly projectMedia?: ProjectMediaPlace;
 	/** The gates' seam of the hard-link probe (dir_probe.ts probeHardLinks). */
 	readonly link?: (from: string, to: string) => void;
 }
@@ -132,9 +136,19 @@ function noteHardLinks(
 	notes.push(`WARNING: ${media.warning}`);
 }
 
+/** The project's own media, under the folder names its configuration gives them. */
+function assertProjectMedia(root: string | null, where: ProjectMediaPlace | undefined): void {
+	if (where === undefined) return;
+	const { image, av, pdf, svg, threeD } = config.media;
+	const folders = [image, av, pdf, svg, threeD].map(({ folder }) => folder.replace(/^\/+/, ''));
+	const problem = projectMediaAt(where, root, folders);
+	if (problem !== null) refuseInstall('install.state_conflict', problem);
+}
+
 /** Verify (optionally create) the install directories AND the media tree. */
 export function checkDirectories(options: CheckDirectoriesOptions): CheckDirectoriesResult {
 	const mediaRoot = resolveCheckedMediaRoot(options.mediaRoot);
+	assertProjectMedia(mediaRoot, options.projectMedia);
 	const reports: DirReport[] = [];
 	const notes: string[] = [];
 	for (const { label, path } of targetDirs(mediaRoot)) {

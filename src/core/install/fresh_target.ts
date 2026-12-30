@@ -24,10 +24,11 @@ import type { TargetDatabaseState } from './db_restore.ts';
  * The encoding refusal with the remedy that fits THIS target, or null. Drop-and-create
  * only for an EMPTY target whose encoding was MEASURED: a populated one holds data (the
  * run shows only its first sentence — the not-empty one comes first, and its encoding
- * remedy moves the data, never drops it), and an unread encoding is no reason to drop
+ * remedy moves the data, never drops it — existing_target.ts asks it of a project's own
+ * database too), and an unread encoding is no reason to drop
  * anything (RCY-122 review).
  */
-function encodingRefusal(db: string, target: TargetDatabaseState): string | null {
+export function encodingRefusal(db: string, target: TargetDatabaseState): string | null {
 	const encoding = databaseEncodingProblem(db, target.encoding);
 	// the same CREATE DATABASE remedies both: one sentence, the encoding's first
 	const problem = encoding ?? databaseCaseFoldingProblem(db, target.foldsAccentedCase);
@@ -36,7 +37,7 @@ function encodingRefusal(db: string, target: TargetDatabaseState): string | null
 		return `${problem} — check that the install role can connect to '${db}', then run again`;
 	}
 	if (!target.emptyForInstall) {
-		return `${problem} — its data must move: dump it, create a new database (${createDatabaseStatement(db)}) and restore into that`;
+		return `${problem} — its data must move: dump it, create a new database (${createDatabaseStatement(`${db}_utf8`)}) and restore into that`;
 	}
 	return `${problem} — drop it and create it again: ${createDatabaseStatement(db)}`;
 }
@@ -65,6 +66,9 @@ export function freshTargetProblems(db: string, target: TargetDatabaseState): st
 	return problems;
 }
 
+/** Where a database that already holds a project (migrated from v6) is hosted without the installer. */
+const EXISTING_PROJECT_DOC = 'docs/install/installer_reference.md#an-existing-project';
+
 function notEmptySentence(db: string, target: TargetDatabaseState): string {
-	return `database '${db}' is not empty (${target.userObjectCount} objects, e.g. ${target.userObjects.slice(0, 5).join(', ')}) — the installer only installs into an empty database`;
+	return `database '${db}' is not empty (${target.userObjectCount} objects, e.g. ${target.userObjects.slice(0, 5).join(', ')}) — the installer only installs into an empty database; if it holds a Dédalo project, keep it and install it with --project existing (${EXISTING_PROJECT_DOC})`;
 }

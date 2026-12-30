@@ -29,6 +29,7 @@
  * a `down` here made that resume fail on a database it had stopped — C3-10).
  */
 
+import { existingProject } from '../../existing_project.ts';
 import type { HostCommand, HostCtx, HostPlanCtx, HostStepDefinition } from '../contract.ts';
 import { executeCommands } from '../execute.ts';
 import { probeOk, probeOutput, probeText, ran, verdictOf } from '../production/common.ts';
@@ -251,6 +252,22 @@ async function assertNginxSettled(ctx: HostCtx): Promise<void> {
 	);
 }
 
+/** Restarts after which an engine container is taken for one that cannot start. */
+const ENGINE_RESTARTS = 5;
+
+/** Refuse once Docker keeps restarting the engine: it would never answer. False otherwise. */
+async function refuseIfRestarting(ctx: HostCtx): Promise<false> {
+	const id = (await probeText(ctx, engineContainerProbe(ctx))).trim().split('\n')[0] ?? '';
+	if (id === '') return false;
+	const inspect = ['inspect', '--format', '{{.RestartCount}}', id];
+	const restarts = await probeText(ctx, dockerProbe(ctx, inspect, "the engine's restarts"));
+	if (Number(restarts.trim()) < ENGINE_RESTARTS) return false;
+	return hostRefuse(
+		'install.step_failed',
+		`the engine does not start (Docker restarted it ${restarts.trim()} times) — see: docker compose -f ${stackFileOf(ctx.answers)} --env-file ${ENV_FILE} logs dedalo`,
+	);
+}
+
 async function runUp(ctx: HostCtx) {
 	await assertPinnedImage(ctx);
 	await executeCommands([engineUp(ctx)], ctx);
@@ -260,12 +277,14 @@ async function runUp(ctx: HostCtx) {
 	const healthy = await pollUntil(
 		ctx,
 		{
-			limitMs: STACK_BOOT_LIMIT_MS,
+			// An existing project's records take as long as they take: only a server that
+			// cannot start ends the wait (Ctrl-C loses nothing: --resume waits again).
+			limitMs: existingProject(ctx.answers) ? Number.POSITIVE_INFINITY : STACK_BOOT_LIMIT_MS,
 			everyMs: 3000,
 			progressEvery: 10,
 			what: 'the engine answering /health',
 		},
-		() => engineHealthy(ctx),
+		async () => (await engineHealthy(ctx)) || (await refuseIfRestarting(ctx)),
 	);
 	if (!healthy) {
 		hostRefuse(

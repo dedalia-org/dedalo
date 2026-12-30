@@ -70,6 +70,10 @@ const PSQL_MATRIX_WRITERS: Readonly<Record<string, Entry>> = {
 		gate: 'test/unit/hierarchy_import_obligations_native.test.ts',
 		firedGates: { diffusion: 'test/unit/hierarchy_reset_unpublish_debt_native.test.ts' },
 	},
+	'src/core/install/project_database.ts': {
+		reason:
+			'install-time: the restore of a project’s own backup into an EMPTY database no engine serves yet — no cache, session, observer or publication exists to update; the first boot builds the derived stores',
+	},
 	'src/core/install/root_pw.ts': {
 		reason:
 			'install-time: set_root_pw writes root’s password into a database no engine serves yet — no cache, session, index, observer or publication exists to update, and root is born without a password (nothing to revoke)',

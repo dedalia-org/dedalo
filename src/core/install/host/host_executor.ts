@@ -41,12 +41,19 @@ import {
 import { isDedaloError } from '../../errors/dedalo_error.ts';
 import { removeFileDurably } from '../../files/durable.ts';
 import { DEDALO_DATA_VERSION, formatVersion } from '../../update/version.ts';
+import { existingProject } from '../existing_project.ts';
 import {
 	type HostStepId,
 	type InstallAnswers,
 	normalizeInstallAnswers,
 	type StepId,
 } from '../install_plan.ts';
+import {
+	type ProjectConfigFiles,
+	projectConfigOf,
+	readProjectConfigFiles,
+	redactedValues,
+} from '../project_config.ts';
 import { runFailureSentence } from '../refuse.ts';
 import type { ReviewMeasure } from '../review_measure.ts';
 import type { RunIo, RunOutcomeView } from '../run_events.ts';
@@ -74,7 +81,6 @@ import {
 	writeStateFile,
 } from '../run_files_core.ts';
 import {
-	ABORT_AND_START_AGAIN,
 	ALREADY_COMPLETE_LINE,
 	emit,
 	interruptOnce,
@@ -88,6 +94,7 @@ import {
 	runPlanSteps,
 	runStarted,
 	say,
+	startAgainAdvice,
 	stopChildren,
 	warnLine,
 } from '../step_loop.ts';
@@ -143,6 +150,8 @@ export interface HostExecutorOptions {
 
 /** One host run's context (never module state). */
 interface HostRunContext extends LoopContext {
+	/** The project's settings files as this run read them (readSettings). */
+	projectFiles: ProjectConfigFiles | null;
 	readonly request: HostExecutorRequest;
 	/** The run's install.log (campaign C4 S4: the output lived only in the TUI's `l` view). */
 	readonly transcript: RunTranscript;
@@ -218,11 +227,13 @@ function recordFlags(answers: Partial<InstallAnswers>): string {
  */
 function undoHint(ctx: HostRunContext, answers: Partial<InstallAnswers>): string {
 	const flags = recordFlags(answers);
-	if (instanceServed(ctx)) {
-		return `  Or partly undo it (the instance has served: ${keptWhat(ctx)}):  ${hostCommand(answers, `${flags} --abort`)}`;
+	const served = instanceServed(ctx);
+	if (served || projectInstalled(ctx)) {
+		const why = served ? 'the instance has served' : "the project's engine steps are complete";
+		return `  Or partly undo it (${why}: ${keptWhat(ctx)}):  ${hostCommand(answers, `${flags} --abort`)}`;
 	}
 	const db = String((ctx.plan as PlanFile).answers.db_database ?? '<db>');
-	return `  Or undo this install (deletes the database this install created):  ${hostCommand(answers, `${flags} --abort --confirm-database ${db}`)}`;
+	return `  Or undo this install (${existingProject(answers) ? "the project's records are kept" : 'deletes the database this install created'}):  ${hostCommand(answers, `${flags} --abort --confirm-database ${db}`)}`;
 }
 
 /** The hint after a failure. */
@@ -331,6 +342,7 @@ function hostContext(ctx: HostRunContext): HostCtx {
 		state: ctx.state as InstallState,
 		created: hostCreated(ctx),
 		secrets: ctx.secrets,
+		projectFiles: ctx.projectFiles,
 		runner: ctx.runner,
 		fs: ctx.fs,
 		io: ctx.io,
@@ -372,7 +384,7 @@ function assertSameCommands(
 	if (stepDigest(definition, planContext(ctx)) !== frozen) {
 		hostRefuse(
 			'install.state_conflict',
-			`the commands of ${step} are not the ones this install showed (the installer's own files changed since) — put the installer's files back (the same release), then --resume; ${ABORT_AND_START_AGAIN}`,
+			`the commands of ${step} are not the ones this install showed (the installer's own files changed since) — put the installer's files back (the same release), then --resume; ${startAgainAdvice((ctx.plan as PlanFile).answers)}`,
 		);
 	}
 }
@@ -575,6 +587,7 @@ function loadRecord(ctx: HostRunContext): void {
 	}
 	ctx.plan = plan;
 	ctx.state = state;
+	readSettings(ctx, plan.answers);
 }
 
 async function resumeRun(ctx: HostRunContext): Promise<void> {
@@ -634,13 +647,41 @@ async function settleServed(ctx: HostRunContext): Promise<void> {
 	saveState(ctx);
 }
 
+/**
+ * An existing project whose engine steps are complete: its records were changed for this
+ * release and its passwords converted, so the abort keeps it as it keeps a served instance.
+ */
+function projectInstalled(ctx: HostRunContext): boolean {
+	const { answers, steps } = ctx.plan as PlanFile;
+	return (
+		existingProject(answers) &&
+		steps.some((step) => ENGINE_STEPS.has(step) && recordOf(ctx, step).status === 'done')
+	);
+}
+
+/**
+ * The engine child finished and this process died before it wrote so down: the child's own
+ * record decides, or an abort would ask it to take a project's live engine apart.
+ */
+async function settleProject(ctx: HostRunContext): Promise<void> {
+	const { answers, steps } = ctx.plan as PlanFile;
+	const engine = steps.find((step) => ENGINE_STEPS.has(step));
+	if (!existingProject(answers) || engine === undefined) return;
+	const record = recordOf(ctx, engine);
+	if (record.status === 'pending' || record.status === 'done') return;
+	if ((await hostStep(ctx, engine).verify?.(hostContext(ctx)))?.ok !== true) return;
+	record.status = 'done';
+	saveState(ctx);
+}
+
+/** The host steps that delegate the engine's own. */
+const ENGINE_STEPS: ReadonlySet<StepId> = new Set(['host_engine', 'stack_engine']);
+
 /** The steps an abort undoes: started ones with an undo, reverse order — after the engine only, when it is live. */
 function undoableSteps(ctx: HostRunContext): { steps: StepId[]; live: boolean } {
 	const plan = ctx.plan as PlanFile;
-	const live = instanceServed(ctx);
-	const engineAt = plan.steps.findIndex(
-		(step) => step === 'host_engine' || step === 'stack_engine',
-	);
+	const live = instanceServed(ctx) || projectInstalled(ctx);
+	const engineAt = plan.steps.findIndex((step) => ENGINE_STEPS.has(step));
 	const steps = plan.steps
 		.filter((_step, index) => !live || index > engineAt)
 		.filter(
@@ -686,7 +727,9 @@ function assertConfirmed(ctx: HostRunContext, steps: readonly StepId[]): void {
 	if (!abortTouchesDatabase(ctx, steps) || ctx.request.confirmDatabase === db) return;
 	hostRefuse(
 		'install.invalid_input',
-		`--abort resets and drops the database ${db} this install set up: confirm with --confirm-database ${db} — nothing was undone`,
+		existingProject((ctx.plan as PlanFile).answers)
+			? `--abort undoes this install and keeps the project's records: confirm with its database, --confirm-database ${db} — nothing was undone`
+			: `--abort resets and drops the database ${db} this install set up: confirm with --confirm-database ${db} — nothing was undone`,
 	);
 }
 
@@ -695,7 +738,10 @@ function assertConfirmed(ctx: HostRunContext, steps: readonly StepId[]): void {
  * the production account's words never on docker/trial).
  */
 function keptLiveLine(ctx: HostRunContext): string {
-	return `  ⚠ the instance has served (it was started): an abort never takes a live instance apart — only the host steps after the engine are undone; ${keptWhat(ctx)}`;
+	const why = instanceServed(ctx)
+		? 'the instance has served (it was started)'
+		: "the project's engine steps are complete";
+	return `  ⚠ ${why}: an abort never takes a live instance apart — only the host steps after the engine are undone; ${keptWhat(ctx)}`;
 }
 
 /** What an abort of a live instance keeps, in the route's words. */
@@ -722,6 +768,7 @@ async function abortRun(ctx: HostRunContext): Promise<void> {
 	lockRunDir(ctx);
 	loadRecord(ctx);
 	await settleServed(ctx);
+	await settleProject(ctx);
 	const { steps, live } = undoableSteps(ctx);
 	assertConfirmed(ctx, steps);
 	ctx.keptLive = live;
@@ -885,6 +932,7 @@ async function settleServedQuietly(ctx: HostRunContext): Promise<void> {
 	if (ctx.plan === null || ctx.state === null) return;
 	try {
 		await settleServed(ctx);
+		await settleProject(ctx);
 	} catch {
 		// best effort: --abort measures again before it undoes anything
 	}
@@ -964,6 +1012,19 @@ function transcriptOf(
 	return transcribed ? runTranscript(join(runDir, LOG_FILE), runDir, redactions) : NO_TRANSCRIPT;
 }
 
+/**
+ * Read the existing project's settings files, once: what the engine child is handed is
+ * what was judged, and none of their credentials is ever printed.
+ */
+function readSettings(ctx: HostRunContext, answers: PlanFile['answers']): void {
+	const files = readProjectConfigFiles(answers);
+	ctx.projectFiles = typeof files === 'string' ? null : files;
+	const settings =
+		ctx.projectFiles === null ? undefined : projectConfigOf(answers, ctx.projectFiles);
+	const values = redactedValues(ctx.request.secrets, answers.entity, settings);
+	ctx.redactions.splice(0, ctx.redactions.length, ...values);
+}
+
 function newContext(
 	request: HostExecutorRequest,
 	io: RunIo,
@@ -972,14 +1033,13 @@ function newContext(
 ): HostRunContext {
 	const source = options.source ?? sourceTreeRoot();
 	const children = new Set<Subprocess>();
-	const redactions = Object.values(request.secrets).filter(
-		(value): value is string => typeof value === 'string',
-	);
+	const redactions = redactedValues(request.secrets, runAnswersOf(request).entity, undefined);
 	const seams = machine(options, children, () => redactions);
 	const inflight = new Set<Promise<unknown>>();
 	const runDir = seams.fs.real(hostRunDirOf(runAnswersOf(request), source));
 	const transcript = transcriptOf(transcribed, runDir, () => redactions);
 	const ctx: HostRunContext = {
+		projectFiles: null,
 		io: transcript.tee(io),
 		transcript,
 		children,
@@ -1020,6 +1080,7 @@ function newContext(
 		created: (step) => hostStep(ctx, step).created?.(hostContext(ctx)),
 		save: () => saveState(ctx),
 	};
+	if (request.planFile !== undefined) readSettings(ctx, request.planFile.answers);
 	return ctx;
 }
 

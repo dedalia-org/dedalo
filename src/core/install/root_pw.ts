@@ -13,9 +13,10 @@
  * password is still empty (fresh seed) — never silently overwrite a real one.
  */
 
+import { z } from 'zod';
 import { pgLiteral } from '../db/pg_quote.ts';
 import { ARGON2_OPTIONS } from '../security/argon2_params.ts';
-import { verifyStoredPassword } from '../security/password_hash.ts';
+import { storedPasswordState, verifyStoredPassword } from '../security/password_hash.ts';
 import { passwordPolicyFailure } from '../security/password_policy.ts';
 import { connFromConfig, type DbConnDescriptor, runPsqlScript } from './pg_exec.ts';
 import { refuseInstall } from './refuse.ts';
@@ -49,21 +50,17 @@ export async function setRootPassword(
 	const connection = conn ?? connFromConfig();
 
 	// Gate: the root user must exist and still have an empty password.
-	const probe = await runPsqlScript(
-		connection,
-		`SELECT coalesce(jsonb_array_length(string->'${PASSWORD_COMPONENT}'), 0) FROM matrix_users WHERE section_id = ${ROOT_SECTION_ID} AND section_tipo = '${USERS_SECTION_TIPO}'`,
-		{ flags: ['-tA'] },
-	);
-	if (probe.exitCode !== 0) {
-		refuseInstall('install.step_failed', `Cannot read root user: ${probe.stderr}`);
+	const stored = await readRootPassword(connection);
+	if (stored.error !== null) {
+		refuseInstall('install.step_failed', `Cannot read root user: ${stored.error}`);
 	}
-	if (probe.stdout.trim() === '') {
+	if (stored.state === 'missing') {
 		refuseInstall(
 			'install.state_conflict',
 			'Root user not found — run the database install step first',
 		);
 	}
-	if (Number(probe.stdout.trim()) > 0) {
+	if (stored.state !== 'empty') {
 		refuseInstall('install.state_conflict', 'Root password is already set');
 	}
 
@@ -108,18 +105,38 @@ export async function hashRootPassword(password: string): Promise<string> {
 	return hash;
 }
 
-/** The root credential as the terminal installer's verify reads it. */
-export type RootPasswordState = 'set' | 'empty' | 'missing';
+/**
+ * The root credential as the installer's steps read it: `set` = an Argon2 hash,
+ * the only form the login verifies; `legacy` = any other stored value (a v6 one).
+ */
+export type RootPasswordState = 'set' | 'legacy' | 'empty' | 'missing';
+
+const STATE_OF_STORED = { none: 'empty', argon2: 'set', legacy: 'legacy' } as const;
+
+/**
+ * Read root's stored value and let password_hash.ts judge it (no SQL predicate
+ * restates that rule). JSON, so an absent row and a null value stay distinct.
+ * `error` = psql's own text when the read failed (the state is then `missing`).
+ */
+async function readRootPassword(
+	conn: DbConnDescriptor,
+): Promise<{ state: RootPasswordState; error: string | null }> {
+	const probe = await runPsqlScript(
+		conn,
+		`SELECT jsonb_build_object('value', string->'${PASSWORD_COMPONENT}'->0->'value') FROM matrix_users WHERE section_id = ${ROOT_SECTION_ID} AND section_tipo = '${USERS_SECTION_TIPO}'`,
+		{ flags: ['-tA'] },
+	);
+	if (probe.exitCode !== 0) return { state: 'missing', error: probe.stderr };
+	const row = probe.stdout.trim();
+	if (row === '') return { state: 'missing', error: null };
+	const answered: unknown = JSON.parse(row);
+	const { value } = z.object({ value: z.unknown() }).parse(answered);
+	return { state: STATE_OF_STORED[storedPasswordState(value)], error: null };
+}
 
 /** Is the root user's password set? (`missing` = no root user / no seed / unreadable.) */
 export async function rootPasswordState(conn?: DbConnDescriptor): Promise<RootPasswordState> {
-	const probe = await runPsqlScript(
-		conn ?? connFromConfig(),
-		`SELECT coalesce(jsonb_array_length(string->'${PASSWORD_COMPONENT}'), 0) FROM matrix_users WHERE section_id = ${ROOT_SECTION_ID} AND section_tipo = '${USERS_SECTION_TIPO}'`,
-		{ flags: ['-tA'] },
-	);
-	if (probe.exitCode !== 0 || probe.stdout.trim() === '') return 'missing';
-	return Number(probe.stdout.trim()) > 0 ? 'set' : 'empty';
+	return (await readRootPassword(conn ?? connFromConfig())).state;
 }
 
 /**

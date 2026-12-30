@@ -82,7 +82,7 @@ The socket's directory is the instance's own (`0750`): `curl` reaches it as root
 | `dedalo-ts@<i>.service is already enabled`, `… already has drop-ins` | the same |
 | `/etc/nginx/conf.d/dedalo-<i>.conf already exists` (or the Apache site) | another install's site file: choose another instance name |
 | `the socket /run/dedalo-<i>/dedalo_ts.sock already exists (another server is listening there)` | stop that server, or choose another name |
-| `database dedalo_<i> already exists`, `role <service user> already exists` | choose another name, or use that database with `--db-mode existing` (it must be empty) |
+| `database dedalo_<i> already exists`, `role <service user> already exists` | choose another name, or use that database with `--db-mode existing` (it must be empty). One that holds a project — kept by an `--abort`, for example — is installed with `--project existing --project-source database`, or deleted with `sudo -u postgres dropdb` and `dropuser` |
 | `PostgreSQL <n> already runs on this host` | another major version holds the database port: stop it, or use `--db-mode existing` with your own server |
 | `<address> is already served on port 80/443 by <file>` | another site answers for that name: remove it, or install under another address. The installer never edits another site |
 | `tls_extra_names: <ip> is not an address of this host (its IPv4 addresses: …)` | list one of the addresses the sentence names, or give staff a name. A certificate for an address the server does not hold reaches nobody |
@@ -277,11 +277,13 @@ psql --version
 sudo -u postgres psql -c 'SHOW server_version;'
 ```
 
-### `database '<db>' is not empty (<n> objects, e.g. …) — the installer only installs into an empty database`
+### `database '<db>' is not empty (<n> objects, e.g. …) — the installer only installs into an empty database; …`
 
 **Cause.** Exactly what it says. The installer restores **into** a database and never into one that holds anything: a table, view, sequence, function, type or schema of its own.
 
-**Fix.** Point at an empty database. If you are certain the contents are disposable, drop and re-create it (on the Developer route, `dropdb` and `createdb`). Be certain first: a populated database usually means *somebody already installed here*. On the Production route with `--db-mode create`, the installer creates the database itself and the System check refuses a name that exists.
+**If the database holds a Dédalo project** — one migrated from v6, or one you already use — do not drop it. Install it as an existing project, with `--project existing`: see [An existing project](installer_reference.md#an-existing-project). A database still in the v6 format is [migrated](migrating_from_v6.md) first.
+
+**Fix.** Otherwise, point at an empty database. If you are certain the contents are disposable, drop and re-create it (on the Developer route, `dropdb` and `createdb`). Be certain first: a populated database usually means *somebody already installed here*. On the Production route with `--db-mode create`, the installer creates the database itself and the System check refuses a name that exists.
 
 ### `database '<db>' is not UTF8 (its encoding is …) — Dédalo needs UTF8`
 

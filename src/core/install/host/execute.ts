@@ -21,8 +21,9 @@
  *    line (redacted by the runner) — never the whole output.
  */
 
+import type { ProjectConfigFiles } from '../project_config.ts';
 import type { Secrets } from '../run_files_core.ts';
-import type { ExecCommand, HostCommand, HostCtx, MkdirCommand } from './contract.ts';
+import type { ExecCommand, HostCommand, HostCtx, MkdirCommand, SecretsStdin } from './contract.ts';
 import { sha256Text } from './fs.ts';
 import { binaryOf, type OsRow } from './os_support.ts';
 import { shellLine } from './quote.ts';
@@ -91,25 +92,50 @@ function secretsJson(keys: readonly string[], secrets: Secrets): string {
 	return JSON.stringify(picked);
 }
 
-/** The stdin a command is fed. */
-function stdinOf(command: ExecCommand, secrets: Secrets): string | undefined {
+/** The text a command is fed on stdin (a `file` one is opened by the runner). */
+function stdinOf(command: ExecCommand, ctx: HostCtx): string | undefined {
 	const stdin = command.stdin;
-	if (stdin === undefined) return undefined;
+	if (stdin === undefined || 'file' in stdin) return undefined;
 	if (!('secrets' in stdin)) return stdin.text;
-	const picked = secretsJson(stdin.secrets, secrets);
-	return stdin.with === undefined
-		? picked
-		: JSON.stringify({ ...stdin.with, secrets: JSON.parse(picked) as unknown });
+	const picked = secretsJson(stdin.secrets, ctx.secrets);
+	if (stdin.with === undefined) return picked;
+	return JSON.stringify({
+		...stdin.with,
+		...settingsPart(stdin, ctx),
+		secrets: JSON.parse(picked) as unknown,
+	});
+}
+
+/** The project's settings files as this run read them; none: the child says what it misses. */
+function settingsPart(stdin: SecretsStdin, ctx: HostCtx): { project_config?: ProjectConfigFiles } {
+	return stdin.settings === true && ctx.projectFiles !== null
+		? { project_config: ctx.projectFiles }
+		: {};
+}
+
+/** What a command reads: its text, or the file its caller opened (`openFile`). */
+function stdinPart(
+	command: ExecCommand,
+	ctx: HostCtx,
+	openFile: number | undefined,
+): Pick<RunRequest, 'stdin' | 'stdinFd' | 'stdinShown'> {
+	const shown = stdinShown(command);
+	if (shown === null) return {};
+	if (command.stdin !== undefined && 'file' in command.stdin) {
+		// Run without its file, it would copy nothing and call it done.
+		if (openFile === undefined) {
+			hostRefuse('install.step_failed', `${command.label}: its file was not opened`);
+		}
+		return { stdinFd: openFile, stdinShown: shown };
+	}
+	return { stdin: stdinOf(command, ctx), stdinShown: shown };
 }
 
 /** The runner request of an exec command. */
-export function requestOf(command: ExecCommand, ctx: HostCtx): RunRequest {
-	const stdin = stdinOf(command, ctx.secrets);
-	const shown = stdinShown(command);
+export function requestOf(command: ExecCommand, ctx: HostCtx, openFile?: number): RunRequest {
 	return {
 		argv: effectiveArgv(command, ctx.row, ctx.paths),
-		...(stdin === undefined ? {} : { stdin }),
-		...(shown === null ? {} : { stdinShown: shown }),
+		...stdinPart(command, ctx, openFile),
 		...(command.cwd === undefined ? {} : { cwd: command.cwd }),
 		...(command.env === undefined ? {} : { env: command.env }),
 		...(command.timeoutMs === undefined ? {} : { timeoutMs: command.timeoutMs }),
@@ -211,8 +237,17 @@ function octal(mode: number): string {
 export function stdinShown(command: ExecCommand): string | null {
 	const stdin = command.stdin;
 	if (stdin === undefined) return null;
-	if (!('secrets' in stdin)) return JSON.stringify(stdin.text);
-	const what = stdin.with === undefined ? '' : `${Object.keys(stdin.with).join(', ')} + `;
+	if ('file' in stdin) return `{the file ${stdin.file}}`;
+	return 'secrets' in stdin ? secretsShown(stdin) : JSON.stringify(stdin.text);
+}
+
+/** A request with secrets, by its keys only. */
+function secretsShown(stdin: SecretsStdin): string {
+	const keys = [
+		...Object.keys(stdin.with ?? {}),
+		...(stdin.settings === true ? ["the project's settings"] : []),
+	];
+	const what = keys.length === 0 ? '' : `${keys.join(', ')} + `;
 	return `{${what}secrets: ${stdin.secrets.join(', ') || 'none'}}`;
 }
 

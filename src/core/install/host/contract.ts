@@ -26,7 +26,9 @@
  */
 
 import type { Subprocess } from 'bun';
+import { existingProject } from '../existing_project.ts';
 import type { InstallAnswers } from '../install_plan.ts';
+import type { ProjectConfigFiles } from '../project_config.ts';
 import type { ReviewMeasure } from '../review_measure.ts';
 import type { RunIo } from '../run_events.ts';
 import type { InstallState, PlanFile, SecretKey, Secrets } from '../run_files_core.ts';
@@ -52,12 +54,24 @@ export type RunAs = 'root' | 'instance' | 'postgres';
  */
 export function engineSecretKeys(answers: Partial<InstallAnswers>): SecretKey[] {
 	const peerDatabase = answers.route === 'production' && (answers.db_mode ?? 'create') === 'create';
-	return [
-		'root_password',
-		...(peerDatabase ? [] : (['db_password'] as const)),
-		...(answers.diffusion === true ? (['mysql_password'] as const) : []),
-		...(answers.mailer === true ? (['smtp_pass'] as const) : []),
-	];
+	// From v6, unless its configuration directory already holds them (existing_project.ts).
+	const v6Pair = existingProject(answers) && answers.project_config !== 'v6_config';
+	const used: Readonly<Record<SecretKey, boolean>> = {
+		root_password: true,
+		db_password: !peerDatabase,
+		mysql_password: answers.diffusion === true,
+		smtp_pass: answers.mailer === true,
+		v6_information: v6Pair,
+		v6_info_key: v6Pair,
+	};
+	return (Object.keys(used) as SecretKey[]).filter((key) => used[key]);
+}
+
+/** A request on stdin: secrets by key, what goes with them, and the project's settings files. */
+export interface SecretsStdin {
+	readonly secrets: readonly SecretKey[];
+	readonly with?: Readonly<Record<string, unknown>>;
+	readonly settings?: true;
 }
 
 export interface ExecCommand {
@@ -71,11 +85,11 @@ export interface ExecCommand {
 	/**
 	 * `secrets`: the named secrets as ONE JSON object — wrapped as `{...with,
 	 * secrets}` when `with` is given (the engine child's request: answers +
-	 * secrets, critique B10); `text`: a non-secret text (SQL…).
+	 * secrets, critique B10) and, with `settings`, the existing project's own settings
+	 * files, read when it runs; `text`: a non-secret text (SQL…); `file`: a file this
+	 * process opens and judges, then hands on open (project_files.ts stageBackup).
 	 */
-	readonly stdin?:
-		| { readonly secrets: readonly SecretKey[]; readonly with?: Readonly<Record<string, unknown>> }
-		| { readonly text: string };
+	readonly stdin?: SecretsStdin | { readonly text: string } | { readonly file: string };
 	readonly cwd?: string;
 	readonly env?: Readonly<Record<string, string>>;
 	/** Exit codes that count as success (default: 0 only). */
@@ -167,6 +181,8 @@ export interface HostCtx extends HostPlanCtx {
 	/** The pause between polls (a gate passes one that returns at once). */
 	sleep(ms: number): Promise<void>;
 	now(): number;
+	/** The existing project's settings files as this run read them (null: none, or unreadable). */
+	readonly projectFiles: ProjectConfigFiles | null;
 	/** --confirm-database (abort only). */
 	readonly confirmDatabase?: string;
 	/** The Review build's measurement scope (a probe both Review hooks need runs once); absent in a run. */
@@ -201,7 +217,7 @@ export interface HostStepDefinition {
 	created?(ctx: HostCtx): void;
 	/** --abort only, only over `created`; answers what it did, in words. */
 	undo?(ctx: HostCtx): Promise<string>;
-	readonly neverAdopt?: true;
+	readonly neverAdopt?: true | ((plan: PlanFile) => boolean);
 	/**
 	 * RESTARTABLE (campaign 3 C3-8/C3-10): the step's run is idempotent and the
 	 * loss of its outcome is not a data change (a service it STARTED stopped

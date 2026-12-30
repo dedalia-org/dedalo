@@ -31,6 +31,7 @@ import type { Subprocess } from 'bun';
 import { processEnvValue } from '../../config/env.ts';
 import { renderEvent } from '../log/emit.ts';
 import { type LogEvent, type LogRecord, setLogSink } from '../log/sink.ts';
+import { existingProject } from './existing_project.ts';
 import { hostRefuse } from './host/refuse.ts';
 import { ALL_STEP_IDS, type StepId } from './install_plan.ts';
 import type { RunIo, StepPhase } from './run_events.ts';
@@ -55,7 +56,7 @@ export interface LoopStep {
 	label(plan: PlanFile): string;
 	/** The step whose verified outcome proves this one (staged files consumed by an import). */
 	readonly consumedBy?: string;
-	readonly neverAdopt?: true;
+	readonly neverAdopt?: true | ((plan: PlanFile) => boolean);
 	/** Recorded done but its outcome gone: run again, never refused as drift (contract.ts). */
 	readonly restartable?: true;
 	/** A probe measures what the steps before it left (both tables' rows carry it). */
@@ -67,8 +68,15 @@ export interface LoopStep {
  * offered without its data consequence — on an install that has not served it
  * deletes the database this install created; on one that has, it keeps it.
  */
-export const ABORT_AND_START_AGAIN =
+const ABORT_AND_START_AGAIN =
 	'or undo the install with --abort and start again — that DELETES the database this install created (an instance that has already served keeps its database: --abort never removes a live one)';
+
+/** The same advice for `answers`: an existing project's database is never deleted (existing_project.ts). */
+export function startAgainAdvice(answers: { readonly project?: unknown }): string {
+	return existingProject(answers)
+		? "or undo the install with --abort and start again — the project's database is never deleted"
+		: ABORT_AND_START_AGAIN;
+}
 
 /**
  * What a resume of an install that was ALREADY complete says at its end —
@@ -80,8 +88,12 @@ export const ALREADY_COMPLETE_LINE =
 	'install already complete — every done step that has a check was verified again';
 
 /** The refusal of a done step whose outcome is gone (not restartable). */
-export function driftSentence(step: string, detail: string): string {
-	return `step ${step} was recorded done but its outcome is missing (${detail}) — something changed it outside the installer: put that back, then --resume; ${ABORT_AND_START_AGAIN}`;
+export function driftSentence(
+	step: string,
+	detail: string,
+	answers: { readonly project?: unknown } = {},
+): string {
+	return `step ${step} was recorded done but its outcome is missing (${detail}) — something changed it outside the installer: put that back, then --resume; ${startAgainAdvice(answers)}`;
 }
 
 /** What a step's work answered. */
@@ -299,7 +311,7 @@ async function runStep(ctx: LoopContext, step: StepId): Promise<void> {
  */
 function restartOrRefuse(ctx: LoopContext, step: StepId, verdict: VerifyResult): true {
 	if (ctx.stepOf(step).restartable !== true) {
-		hostRefuse('install.state_conflict', driftSentence(step, verdict.detail));
+		hostRefuse('install.state_conflict', driftSentence(step, verdict.detail, ctx.plan?.answers));
 	}
 	say(ctx, `  done in an earlier run, but ${verdict.detail} — started again`);
 	return true;
@@ -345,9 +357,15 @@ async function confirmDone(ctx: LoopContext, step: StepId): Promise<void> {
 	emit(ctx, step, 'skipped');
 }
 
+/** Is a step left unfinished always run again (`neverAdopt`, on this plan)? */
+function reRuns(ctx: LoopContext, step: StepId): boolean {
+	const { neverAdopt } = ctx.stepOf(step);
+	return typeof neverAdopt === 'function' ? neverAdopt(ctx.plan as PlanFile) : neverAdopt === true;
+}
+
 /** A step left running/failed whose work LANDED before its checkpoint: adopt it. */
 async function adoptLanded(ctx: LoopContext, step: StepId): Promise<boolean> {
-	if (ctx.stepOf(step).neverAdopt === true) return false;
+	if (reRuns(ctx, step)) return false;
 	const verdict = await verifyStep(ctx, step);
 	if (verdict?.conflict === true) hostRefuse('install.state_conflict', verdict.detail);
 	if (verdict?.ok !== true) return false;

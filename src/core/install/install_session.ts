@@ -39,6 +39,7 @@
  * probe asks the screen's kept secret again.
  */
 
+import { existingProject, rootPasswordIsCurrent } from './existing_project.ts';
 import {
 	abortConfirmRefusal,
 	type CatalogProbeResult,
@@ -56,6 +57,8 @@ import {
 	type InstallRoute,
 	normalizeInstallAnswers,
 } from './install_plan.ts';
+import { rootPasswordErrors } from './install_validation.ts';
+import type { ProjectConfig } from './project_config.ts';
 import {
 	BACK,
 	FIELD_BACK,
@@ -103,6 +106,8 @@ export interface InteractiveDeps {
 	prompter: InstallPrompter;
 	probes: InstallProbes;
 	priorEnv: Readonly<Record<string, string>>;
+	/** An existing project's own settings, read for the answers so far (project_config.ts). */
+	projectConfig?: (raw: Readonly<Record<string, unknown>>) => ProjectConfig | undefined;
 	/** The thesaurus offer (hierarchyChoiceView('lg-eng'), read once by the caller). */
 	thesauri: InstallCatalogs['thesauri'];
 	host: { timezone?: string; locale?: string };
@@ -202,7 +207,10 @@ const PROBE_INPUTS: Readonly<Record<ProbeId, { keys: readonly string[]; secret?:
 				'web_server',
 			],
 		},
-		db: { keys: prefixed('db_'), secret: 'db_password' },
+		db: {
+			keys: [...prefixed('db_'), 'project', 'project_source', 'service_user'],
+			secret: 'db_password',
+		},
 		media: { keys: ['media_path'] },
 		diffusion: { keys: prefixed('mysql_'), secret: 'mysql_password' },
 		mailer: { keys: prefixed('smtp_'), secret: 'smtp_pass' },
@@ -220,7 +228,7 @@ const SCREEN_SECRETS: Partial<Record<ScreenId, readonly SecretKey[]>> = {
 	database: ['db_password'],
 	publication: ['mysql_password'],
 	mail: ['smtp_pass'],
-	administrator: ['root_password'],
+	administrator: ['v6_information', 'v6_info_key', 'root_password'],
 };
 
 /**
@@ -286,6 +294,7 @@ function inputOf(session: Session): ScreenModelInput {
 		raw: session.raw,
 		secretsGiven,
 		priorEnv: session.deps.priorEnv,
+		projectConfig: session.deps.projectConfig?.(session.raw),
 		catalogs: { ontology: session.catalog, thesauri: session.deps.thesauri },
 		host: session.deps.host,
 		probes: session.probes,
@@ -418,7 +427,11 @@ async function refreshCatalog(session: Session): Promise<void> {
 /** A kept (environment-supplied) secret: announced, not asked — unless the root password fails the policy. */
 function keptSecret(session: Session, key: SecretKey, question: Question): boolean {
 	if (!session.kept.has(key)) return false;
-	if (key === 'root_password' && passwordFeedback(session.secrets[key] ?? '').errors.length > 0) {
+	if (
+		key === 'root_password' &&
+		question.current !== true &&
+		passwordFeedback(session.secrets[key] ?? '').errors.length > 0
+	) {
 		session.kept.delete(key);
 		session.deps.prompter.say([
 			`${question.label}: the supplied one does not meet the policy — type another`,
@@ -429,14 +442,18 @@ function keptSecret(session: Session, key: SecretKey, question: Question): boole
 	return true;
 }
 
+/** The prompt of one secret: a password the project already has is typed once (a wrong one fails its check). */
+function promptSecret(session: Session, question: Question): Promise<string | Nav> {
+	const { prompter } = session.deps;
+	if (question.current === true) return prompter.secret(question, undefined, { confirm: false });
+	return prompter.secret(question, question.key === 'root_password' ? passwordFeedback : undefined);
+}
+
 /** Ask a secret; the value stays in the session. */
 async function askSecret(session: Session, question: Question): Promise<'ok' | Nav> {
 	const key = question.key as SecretKey;
 	if (keptSecret(session, key, question)) return 'ok';
-	const answer = await session.deps.prompter.secret(
-		question,
-		key === 'root_password' ? passwordFeedback : undefined,
-	);
+	const answer = await promptSecret(session, question);
 	if (isNav(answer)) return answer;
 	if (answer === '') delete session.secrets[key];
 	else session.secrets[key] = answer;
@@ -811,7 +828,8 @@ async function nextQuestion(
 	done: ReadonlySet<string>,
 ): Promise<Question | undefined> {
 	const question = pendingOf(screenOf(session, id), done)[0];
-	if (question?.id !== 'ontologies.ontologies') return question;
+	// An existing project's ontologies are typed: no catalog is read for it.
+	if (question?.id !== 'ontologies.ontologies' || existingProject(session.raw)) return question;
 	await refreshCatalog(session);
 	return questionOf(session, id, question.id) ?? question;
 }
@@ -847,11 +865,40 @@ function fieldBack(session: Session, done: Set<string>, pass: string[]): Nav | n
 	return null;
 }
 
+/**
+ * After an answer that changed WHICH project is installed, or where its records or
+ * settings come from: every later screen is asked again (the same question now
+ * means something else), with the answers still valid as its suggestions. And a
+ * password typed as the project's CURRENT one — once, not judged — is never kept
+ * as a NEW root password (nor the reverse); one from the environment is judged
+ * again where it is asked (keptSecret).
+ */
+function forgetChangedProject(session: Session, before: Record<string, unknown>): void {
+	const meaning = (raw: Record<string, unknown>): string =>
+		JSON.stringify([raw.project, raw.project_source, raw.project_config]);
+	const isCurrent = (raw: Record<string, unknown>): boolean =>
+		rootPasswordIsCurrent(normalizeInstallAnswers(raw).answers);
+	if (meaning(before) !== meaning(session.raw)) {
+		for (const id of [...session.asked]) if (!id.startsWith('route.')) session.asked.delete(id);
+	}
+	if (isCurrent(before) !== isCurrent(session.raw)) {
+		session.asked.delete('administrator.root_password');
+		if (!session.kept.has('root_password'))
+			Reflect.deleteProperty(session.secrets, 'root_password');
+	}
+}
+
 /** What one answer leaves the screen: null = go on asking; else what ends the pass. */
 function settleAnswer(
 	session: Session,
 	id: ScreenId,
-	answered: { done: Set<string>; pass: string[]; question: Question; before: string },
+	answered: {
+		done: Set<string>;
+		pass: string[];
+		question: Question;
+		before: string;
+		raw: Session['raw'];
+	},
 	outcome: 'ok' | 'again' | Nav,
 ): 'ok' | 'again' | Nav | null {
 	if (outcome === FIELD_BACK) return fieldBack(session, answered.done, answered.pass);
@@ -860,6 +907,7 @@ function settleAnswer(
 	// source recorded it asked, and the step came back without its question).
 	if (isNav(outcome)) return outcome;
 	recordAsked(session, answered.done, answered.pass, answered.question);
+	forgetChangedProject(session, answered.raw);
 	if (fingerprint(session) !== answered.before) invalidateProbe(session, id);
 	dropStaleVerdicts(session);
 	return outcome === 'ok' ? null : outcome;
@@ -879,8 +927,9 @@ async function askScreen(
 	) {
 		session.deps.prompter.view(viewOf(session, id, question.id));
 		const before = fingerprint(session);
+		const raw = structuredClone(session.raw);
 		const outcome = await askQuestion(session, id, question);
-		const ended = settleAnswer(session, id, { done, pass, question, before }, outcome);
+		const ended = settleAnswer(session, id, { done, pass, question, before, raw }, outcome);
 		if (ended !== null) return ended;
 	}
 	return 'ok';
@@ -1098,7 +1147,8 @@ function installOffered(session: Session, plan: InstallPlan, refused: readonly s
 		plan.errors.length === 0 &&
 		refused.length === 0 &&
 		routeExecutesHere(plan.answers.route) &&
-		(session.secrets.root_password ?? '') !== '' &&
+		rootPasswordErrors(session.secrets.root_password, true, rootPasswordIsCurrent(plan.answers))
+			.length === 0 &&
 		firstUnprovenGate(session) === undefined
 	);
 }

@@ -255,19 +255,30 @@ function verdictRole(line: string): 'err' | 'ok' | 'warn' | 'muted' {
 	return /^(Check passed|System ready)/.test(line) ? 'ok' : 'muted';
 }
 
+/** Lines one PgUp / PgDn moves a failed check's text. */
+const VERDICT_PAGE = 8;
+
 export function probePage(view: ProbeView, done: (answer: string | Nav) => void): Widget {
 	const buttons: Button[] = view.commands.map((value) => ({ value, ...probeButton(view, value) }));
 	/** Only quit is offered: no fix here can change the verdict, Esc goes to another route. */
 	const unfixable = view.commands.length === 1 && view.commands[0] === 'quit';
 	let cursor = 0;
-	const keys = buttonKeys(
+	/** Lines the window is moved up: a long verdict's start is read with PgUp. */
+	let up = 0;
+	const choose = buttonKeys(
 		buttons,
 		() => cursor,
 		(next) => {
 			cursor = next;
+			up = 0;
 		},
 		(value) => done(value),
 	);
+	const keys = (name: string): void => {
+		if (name === 'pgup') up += VERDICT_PAGE;
+		else if (name === 'pgdn') up = Math.max(0, up - VERDICT_PAGE);
+		else choose(name);
+	};
 	return {
 		id: `${view.screen.id}.probe_action`,
 		kind: 'probe',
@@ -282,12 +293,14 @@ export function probePage(view: ProbeView, done: (answer: string | Nav) => void)
 			);
 			const head = [...verdict, ...noticeLines([], ctx.width), BLANK];
 			const rows = buttonRows(buttons, cursor, ctx.width, head.length);
-			return { lines: [...head, ...rows.lines], focus: rows.focus };
+			up = Math.min(up, head.length + rows.lines.length);
+			return { lines: [...head, ...rows.lines], focus: Math.max(0, rows.focus - up) };
 		},
 		// Each hotkey names ITS command; back is Esc's (campaign 3b N35: `q` read
 		// "quit, or back to choose another route" — the whole prompt — and only quit).
 		keys: () => [
 			['↑↓', 'move'],
+			['pgup/pgdn', 'read'],
 			['enter', 'choose'],
 			[
 				buttons.map((button) => button.hotkey).join('/'),

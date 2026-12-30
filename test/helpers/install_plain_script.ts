@@ -86,6 +86,12 @@ export const MAXIMAL_ALTERNATIVES: readonly Readonly<Record<string, unknown>>[] 
 	Object.freeze({ route: 'developer', diffusion: true, mailer: true, update_servers: 'none' }),
 	// The developer listener's own certificate files (DEV_ROUTE_SERVE §1.2).
 	Object.freeze({ route: 'developer', tls_mode: 'files' }),
+	// An existing project: a backup with its settings answered, and in place with them carried.
+	...(['production', 'docker', 'developer'] as const).flatMap((route) => [
+		Object.freeze({ route, project: 'existing', project_config: 'none' }),
+		Object.freeze({ route, project: 'existing', project_config: 'v7_env' }),
+		Object.freeze({ route, project: 'existing', project_source: 'database' }),
+	]),
 ]);
 
 /**
@@ -145,9 +151,13 @@ export function scriptForPlan(
 	const byKey = questionsByKey();
 	const answers: Record<string, string | readonly string[] | boolean> = {
 		'route.route': plan.answers.route,
-		'ontologies.ontologies': plan.activeOntologyTlds.filter(
-			(tld) => !(CORE_ONTOLOGY_TLDS as readonly string[]).includes(tld),
-		),
+		// An existing project's are typed (one line); a new one's are ticked.
+		'ontologies.ontologies':
+			plan.answers.project === 'existing'
+				? plan.answers.ontologies.join(',')
+				: plan.activeOntologyTlds.filter(
+						(tld) => !(CORE_ONTOLOGY_TLDS as readonly string[]).includes(tld),
+					),
 		'thesauri.hierarchies': [...plan.hierarchies],
 		'languages.langs': [...plan.langConfig.projectsDefaultLangs],
 		'review.install': 'yes',

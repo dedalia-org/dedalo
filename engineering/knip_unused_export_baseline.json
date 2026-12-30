@@ -50,7 +50,7 @@
 		"src/config/catalog/media.ts": 1,
 		"src/config/catalog_types.ts": 1,
 		"src/config/config.ts": 21,
-		"src/config/env.ts": 3,
+		"src/config/env.ts": 2,
 		"src/config/env_retired_rename.ts": 3,
 		"src/config/install_state.ts": 3,
 		"src/config/lang_code.ts": 1,
@@ -94,7 +94,7 @@
 		"src/core/area/dashboard.ts": 6,
 		"src/core/area/read.ts": 5,
 		"src/core/area/tree.ts": 1,
-		"src/core/area_maintenance/backup.ts": 18,
+		"src/core/area_maintenance/backup.ts": 15,
 		"src/core/area_maintenance/restore_door.ts": 10,
 		"src/core/area_maintenance/user_stats_scheduler.ts": 5,
 		"src/core/area_maintenance/widgets/add_hierarchy.ts": 5,
@@ -259,7 +259,7 @@
 		"src/core/install/copy_section_ids.ts": 2,
 		"src/core/install/database_encoding.ts": 1,
 		"src/core/install/database_encoding_boot.ts": 3,
-		"src/core/install/db_restore.ts": 11,
+		"src/core/install/db_restore.ts": 10,
 		"src/core/install/dev_certificate.ts": 2,
 		"src/core/install/dev_dependencies.ts": 6,
 		"src/core/install/dev_listener.ts": 9,
@@ -357,7 +357,7 @@
 		"src/core/install/release_files.ts": 1,
 		"src/core/install/run_files_core.ts": 16,
 		"src/core/install/runtime_paths.ts": 4,
-		"src/core/install/screen_model.ts": 8,
+		"src/core/install/screen_model.ts": 7,
 		"src/core/install/seed_build.ts": 21,
 		"src/core/install/seed_build_lock.ts": 10,
 		"src/core/install/seed_manifest.ts": 14,
@@ -906,7 +906,7 @@
 	},
 	"summary": {
 		"files": 901,
-		"total": 3839
+		"total": 3833
 	},
 	"fingerprints": {
 		"src/ai/agent/anthropic_provider.ts": [
@@ -1196,11 +1196,7 @@
 			"types:ToolsConfig",
 			"types:UpdateConfig"
 		],
-		"src/config/env.ts": [
-			"exports:EnvFileSyntaxError",
-			"exports:displayableEnvKey",
-			"exports:withPrivateFileValueForTests"
-		],
+		"src/config/env.ts": ["exports:displayableEnvKey", "exports:withPrivateFileValueForTests"],
 		"src/config/env_retired_rename.ts": [
 			"types:RetiredKeyBlocker",
 			"types:RetiredKeyProblem",
@@ -1397,16 +1393,13 @@
 		"src/core/area/tree.ts": ["exports:clearChildrenTipoCache"],
 		"src/core/area_maintenance/backup.ts": [
 			"exports:BACKUP_SUFFIX",
-			"exports:MAX_VERIFY_BUDGET_MS",
 			"exports:MAX_VERIFY_CANDIDATES",
 			"exports:PART_SUFFIX",
 			"exports:adoptOrphanedParts",
-			"exports:inFlightName",
 			"exports:isArchiveDamage",
 			"exports:isBackupArtifactName",
 			"exports:isDumpOf",
 			"exports:isHostBoundFailure",
-			"exports:judgeArtifact",
 			"exports:newestBackupMtimeMs",
 			"exports:orphanAdoptionSettled",
 			"exports:pgBinCandidates",
@@ -2342,8 +2335,7 @@
 			"exports:parseSessionSweep",
 			"exports:restoreSeed",
 			"exports:searchStoreStampsOf",
-			"exports:seedAppName",
-			"exports:seededVersion"
+			"exports:seedAppName"
 		],
 		"src/core/install/dev_certificate.ts": ["exports:DEV_LOOPBACK_NAMES", "exports:usesDevLocalCa"],
 		"src/core/install/dev_dependencies.ts": [
@@ -2985,8 +2977,7 @@
 			"exports:SCREEN_ORDER",
 			"exports:entitySlug",
 			"exports:equivalentCommand",
-			"exports:mapSelection",
-			"exports:shellQuote"
+			"exports:mapSelection"
 		],
 		"src/core/install/seed_build.ts": [
 			"exports:ACTIVE_REGISTRY_SQL",

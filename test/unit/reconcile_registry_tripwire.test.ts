@@ -59,6 +59,8 @@ const EXEMPT: Readonly<Record<string, string>> = {
 		"inspectExportStore: reads ONE store, the export directory, and its owner marker against this installation's own identity — no second store, nothing reconciled",
 	'src/core/install/db_restore.ts':
 		"inspectTargetDatabase: the terminal installer's PREFLIGHT over ONE store (the target database's own catalog — objects, extensions, stamp, sessions); it reconciles nothing and has no second store",
+	'src/core/install/existing_target.ts':
+		"inspectProjectDatabase: the existing-project PREFLIGHT over ONE store (the project's own database — catalog, sessions, data version, root); read-only, it reconciles nothing and has no second store",
 	'src/core/install/executor.ts':
 		"ExecutorHost.inspectDatabase: the injectable seam over db_restore.ts inspectTargetDatabase (one store, the target's catalog) — the executor's preflight, not a two-store comparison",
 	'src/core/media/jobs.ts':
@@ -74,7 +76,7 @@ const EXEMPT: Readonly<Record<string, string>> = {
 	'src/core/update/run/ancillary.ts':
 		"the update run's ancillary SEQUENCER (reconcileTools / reconcileSearchStores / reconcileMediaRules): each step only calls an existing door — importTools, the registered observer_mirrors reconcile, db_assets.ts ensureSearchStores + reconcileSearchStoreDerivation, writeRuleFiles — in a fixed order after an update; it compares no two stores of its own",
 	'src/core/install/probes.ts':
-		"inspectPosted: the System check / Database screen's PREFLIGHT over ONE store — db_restore.ts inspectTargetDatabase on the posted connection (catalog reads only, T1-P08); it reconciles nothing and has no second store",
+		"inspectPosted: the System check / Database screen's PREFLIGHT over ONE store — db_restore.ts inspectTargetDatabase, or existing_target.ts inspectProjectDatabase for a project in place, on the posted connection (reads only, T1-P08); it reconciles nothing and has no second store",
 	'src/core/media/provenance_repair.ts':
 		"the PER-RECORD provenance kernel (T1-P04): recovers ONE media item's absent original_file_name / original_normalized_name from the same record's target_filename sibling, called by the two regenerate doors (update_cache, sync_files) under their row lock — a one-record fill of absent keys, no second store and no cross-corpus sweep",
 	'src/core/ontology/tld_repair.ts':

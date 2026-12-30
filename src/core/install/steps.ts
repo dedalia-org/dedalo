@@ -36,6 +36,7 @@ import { DirectoryBarrier, removeFileDurably, writeFileDurably } from '../files/
 import { isTempSibling } from '../files/temp_path.ts';
 import type { ServerState } from '../resolve/server_state.ts';
 import { devTrustReviewText } from './dev_certificate.ts';
+import { existingProject, mediaInPlace, projectInPlace } from './existing_project.ts';
 import { authorityFile } from './host/tls_authority.ts';
 import type { InstallStepId } from './install_plan.ts';
 import { devTlsDir, installPrivateDir } from './paths.ts';
@@ -85,6 +86,14 @@ export interface InstallStepDefinition {
 // ── the secrets a run must be given ─────────────────────────────────────────
 
 const ENV_CARRIED: readonly SecretKey[] = ['db_password', 'mysql_password', 'smtp_pass'];
+/** Read by migrate_passwords only, and never written to the .env. */
+const V6_SECRETS: readonly SecretKey[] = ['v6_information', 'v6_info_key'];
+/** The steps that use the root password: a new project's, then an existing one's. */
+const ROOT_PASSWORD_STEPS: readonly InstallStepId[] = [
+	'set_root_pw',
+	'reset_root_pw',
+	'check_root_login',
+];
 
 /** Is `step` in the plan and not yet recorded done? */
 function stillToDo(plan: PlanFile, state: InstallState | null, step: InstallStepId): boolean {
@@ -94,7 +103,8 @@ function stillToDo(plan: PlanFile, state: InstallState | null, step: InstallStep
 /**
  * The secrets this run must be GIVEN. db/mysql/smtp: only while persist_config
  * is not done (once it is, the install's own 0600 .env carries them back); the
- * root password: only while set_root_pw is not done. A secret the original run
+ * two v6 values: only while migrate_passwords is not done; the root password:
+ * only while a step that uses it is not done. A secret the original run
  * was not given (a passwordless trust connection) is never required. HERE, in
  * the config-free step table (not the executor, which reaches config through
  * pg_exec): scripts/install.ts asks for a resume's missing secrets BEFORE it
@@ -103,7 +113,11 @@ function stillToDo(plan: PlanFile, state: InstallState | null, step: InstallStep
 export function secretsNeeded(plan: PlanFile, state: InstallState | null): SecretKey[] {
 	const persistPending = stillToDo(plan, state, 'persist_config');
 	const carried = ENV_CARRIED.filter((key) => persistPending && plan.secrets_supplied[key]);
-	return stillToDo(plan, state, 'set_root_pw') ? [...carried, 'root_password'] : carried;
+	const v6 = V6_SECRETS.filter(
+		(key) => stillToDo(plan, state, 'migrate_passwords') && plan.secrets_supplied[key],
+	);
+	const root = ROOT_PASSWORD_STEPS.some((step) => stillToDo(plan, state, step));
+	return [...carried, ...v6, ...(root ? (['root_password'] as const) : [])];
 }
 
 /**
@@ -160,8 +174,12 @@ const test_db_connection: InstallStepDefinition = {
 	run: STEP_RUNS.test_db_connection,
 	accept: (outcome, inputs) => {
 		if (outcome.db_exists === true) return null;
-		if (outcome.can_connect !== true) return String(outcome.msg ?? 'database not reachable');
-		return `database '${String(inputs.posted.db_database ?? '')}' must exist (empty) first — ${String(outcome.msg ?? '')}`;
+		const said = String(outcome.msg ?? 'database not reachable');
+		if (outcome.can_connect !== true) return said;
+		const name = `database '${String(inputs.posted.db_database ?? '')}'`;
+		return projectInPlace(inputs.posted)
+			? `${name} does not exist — check the name`
+			: `${name} must exist (empty) first — ${said}`;
 	},
 };
 
@@ -485,7 +503,7 @@ const check_directories: InstallStepDefinition = {
 		// exists — computed at abort time, so a crash before the step's
 		// checkpoint loses nothing. Deepest first, and only while empty (never
 		// a directory holding anything).
-		const tree = await pruneMediaTree(ctx.state);
+		const tree = await pruneMediaTree(ctx.plan, ctx.state);
 		const created = ctx.state.preflight.directories_missing.filter((path) => existsSync(path));
 		const removed = removeEmptyDeepestFirst(created);
 		const dirs =
@@ -558,9 +576,11 @@ function filesIn(dir: string | null): string[] {
  * install's; otherwise only the ones check_directories recorded. Never a file,
  * never a directory that holds one. Answers how many were removed.
  */
-async function pruneMediaTree(state: InstallState): Promise<number> {
+async function pruneMediaTree(plan: PlanFile, state: InstallState): Promise<number> {
 	const recorded = state.created.media_tree ?? [];
-	if (state.preflight.media_root_empty !== true) return removeEmptyDeepestFirst(recorded).length;
+	// An existing project's folder may have been filled since: only what was recorded.
+	const allOurs = state.preflight.media_root_empty === true && !mediaInPlace(plan.answers);
+	if (!allOurs) return removeEmptyDeepestFirst(recorded).length;
 	await removeGateArtifacts();
 	const { config } = await import('../../config/config.ts');
 	const { assertTestMediaRoot } = await import('../media/test_media_root.ts');
@@ -618,6 +638,12 @@ const install_db_from_default_file: InstallStepDefinition = {
 
 /** Every database step after the seed: its undo is the seed's (the whole database is reset). */
 const COVERED_BY_SEED = async (): Promise<string> => 'covered by install_db_from_default_file';
+
+/** register_tools runs in both plans: an existing project's database is never reset. */
+const toolsUndo = async (ctx: VerifyContext): Promise<string> =>
+	existingProject(ctx.plan.answers)
+		? 'the tools it registered stay in the project'
+		: COVERED_BY_SEED();
 
 const install_ontologies: InstallStepDefinition = {
 	id: 'install_ontologies',
@@ -677,6 +703,96 @@ const install_hierarchies: InstallStepDefinition = {
 	undo: COVERED_BY_SEED,
 };
 
+// ── an existing project's steps (existing_project.ts) ────────────────────────
+//
+// The database is the project: no `undo` here writes to it. Each says what stays.
+
+/** An undo that only tells: what the step wrote stays in the project (nothing, when it did not finish). */
+const stays =
+	(step: InstallStepId, what: string) =>
+	async (ctx: VerifyContext): Promise<string> =>
+		ctx.state.steps[step]?.status === 'done'
+			? `${what} stay in the project`
+			: `not finished: what it wrote, if anything, stays in the project`;
+
+const restore_project_database: InstallStepDefinition = {
+	id: 'restore_project_database',
+	kind: 'action',
+	needs: [],
+	label: (plan) => `restore the project's database from ${plan.answers.project_backup ?? ''}`,
+	run: STEP_RUNS.restore_project_database,
+	warnings: ownWarnings,
+	verify: async (ctx) => {
+		// lazy:cold this table loads before the configuration does; only the running step needs it
+		const { projectRestored } = await import('./project_database.ts');
+		return projectRestored(ctx.state.install_id);
+	},
+	undo: async (ctx) => {
+		// lazy:cold this table loads before the configuration does; only the running step needs it
+		const { restoreLeft } = await import('./project_database.ts');
+		return restoreLeft(ctx.state.install_id);
+	},
+};
+
+const backup_project_database: InstallStepDefinition = {
+	id: 'backup_project_database',
+	kind: 'action',
+	needs: [],
+	label: () => "back up the project's database before it is changed",
+	run: STEP_RUNS.backup_project_database,
+	verify: async (ctx) => {
+		// lazy:cold this table loads before the configuration does; only the running step needs it
+		const { projectBackedUp } = await import('./project_database.ts');
+		return projectBackedUp(ctx.state.created.project_backup);
+	},
+	undo: async (ctx) => {
+		// lazy:cold this table loads before the configuration does; only the running step needs it
+		const { projectBackedUp } = await import('./project_database.ts');
+		const { ok, detail } = await projectBackedUp(ctx.state.created.project_backup);
+		return ok
+			? `the project's ${detail} stays: the database as it was before this install`
+			: detail;
+	},
+};
+
+const migrate_tool_config: InstallStepDefinition = {
+	id: 'migrate_tool_config',
+	kind: 'action',
+	needs: [],
+	label: () => 'carry the v6 tool settings over',
+	run: STEP_RUNS.migrate_tool_config,
+	warnings: ownWarnings,
+	undo: stays('migrate_tool_config', 'the v6 tool settings'),
+};
+
+const migrate_passwords: InstallStepDefinition = {
+	id: 'migrate_passwords',
+	kind: 'action',
+	needs: ['v6_information', 'v6_info_key'],
+	label: () => 'convert the v6 passwords, if any is left',
+	run: STEP_RUNS.migrate_passwords,
+	warnings: ownWarnings,
+	undo: stays('migrate_passwords', 'the passwords, converted where v6 had set them,'),
+};
+
+const reset_root_pw: InstallStepDefinition = {
+	id: 'reset_root_pw',
+	kind: 'action',
+	needs: ['root_password'],
+	label: () => 'set a new root password',
+	run: STEP_RUNS.reset_root_pw,
+	warnings: ownWarnings,
+	undo: stays('reset_root_pw', 'the new root password and its record'),
+};
+
+const check_root_login: InstallStepDefinition = {
+	id: 'check_root_login',
+	kind: 'action',
+	needs: ['root_password'],
+	label: () => 'check the root password',
+	run: STEP_RUNS.check_root_login,
+};
+
 const register_tools: InstallStepDefinition = {
 	id: 'register_tools',
 	kind: 'action',
@@ -684,7 +800,7 @@ const register_tools: InstallStepDefinition = {
 	label: () => 'register tools',
 	run: STEP_RUNS.register_tools,
 	details: toolDetails,
-	undo: COVERED_BY_SEED,
+	undo: toolsUndo,
 };
 
 const install_finish: InstallStepDefinition = {
@@ -742,6 +858,12 @@ export const INSTALL_STEPS: { readonly [K in InstallStepId]: InstallStepDefiniti
 		install_ontologies,
 		set_root_pw,
 		install_hierarchies,
+		restore_project_database,
+		backup_project_database,
+		migrate_tool_config,
+		migrate_passwords,
+		reset_root_pw,
+		check_root_login,
 		register_tools,
 		install_finish,
 		verify_dev_server,

@@ -224,7 +224,7 @@ const asPublicationApiUsers = (value: unknown): unknown => {
  * carries — is SKIPPED (null): v7's default is the fail-closed `publication` mode, and
  * a value copied across would read as an operator's choice of open media that nobody
  * made. Opening the media tree is a deliberate `DEDALO_MEDIA_ACCESS_MODE=false`; the
- * migration warns about it (scripts/lib/v6_config_migration.ts).
+ * migration warns about it (src/config/v6_config_migration.ts).
  */
 const asMediaAccessMode = (value: unknown): unknown =>
 	value === true ||
@@ -311,6 +311,13 @@ const dropped = (names: readonly string[], reason: string): Record<string, Migra
 	Object.fromEntries(names.map((n) => [n, { cls: 'DROPPED' as const, reason }]));
 
 const DROPPED: Readonly<Record<string, MigrationRule>> = {
+	// v6: milliseconds for EVERY session, 0 (its sample value) = no limit. v7 limits a request's
+	// statements by default and never a maintenance task's: carried, the 0 would end that.
+	DEDALO_DB_STATEMENT_TIMEOUT: {
+		cls: 'DROPPED',
+		reason:
+			'v7 limits each request by itself (DB_STATEMENT_TIMEOUT_MS, 60 seconds): set that key by hand for another limit',
+	},
 	// Retired 2026-12-07 (WC-2026-12-07-map-sources-delivery): the core hard-codes no
 	// third-party base map. OpenStreetMap is the built-in; ArcGIS, DARE or any other
 	// provider is an ontology map-source default (properties.map_sources, delivery

@@ -500,6 +500,11 @@ const BAD_ROWS: readonly BadRow[] = [
 		answers: { ...PRODUCTION, backup_dir: '/home/ded_prado/media/backups' },
 		error: overlaps('backup_dir', '/home/ded_prado/media/backups', '/home/ded_prado/media'),
 	},
+	...['private/backups', 'dedalo/backups'].map((folder) => ({
+		name: `a backup folder in the install's own ${folder.split('/')[0]}`,
+		answers: { ...PRODUCTION, backup_dir: `/home/ded_prado/${folder}` },
+		error: `backup_dir '/home/ded_prado/${folder}' is in /home/ded_prado/${folder.split('/')[0]}, which --abort removes — choose a folder beside it, such as /home/ded_prado/backups`,
+	})),
 	{
 		name: 'a client source that does not exist',
 		answers: { ...PRODUCTION, client_source: 'link' },

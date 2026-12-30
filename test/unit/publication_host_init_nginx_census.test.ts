@@ -264,6 +264,8 @@ const EXEMPT: Readonly<Record<string, string>> = {
 	'publication/host_agent/src/rules/directives.ts':
 		"the map's grammar and its pinned lines: host_map.ts renders them (a producer)",
 	'src/config/php_defines.ts': 'a PHP `define(...)` reader: the literal is PHP, not nginx',
+	'src/config/v6_config_migration.ts':
+		'reads a v6 PHP configuration: the PHP `include` is quoted in a comment',
 	'src/core/install/host/web/body_limits.ts':
 		"the body-limit lines' derivation: nginx.ts and stack/files.ts render them (producers)",
 };

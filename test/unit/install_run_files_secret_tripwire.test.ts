@@ -163,7 +163,30 @@ describe('install run files — the plan file holds no secret (a)', () => {
 			mysql_password: true,
 			smtp_pass: true,
 			root_password: true,
+			// A new project has none: asked only of an existing one from v6 (next test).
+			v6_information: false,
+			v6_info_key: false,
 		});
+	});
+
+	test("an existing project's two v6 values: recorded as supplied, never written", () => {
+		const v6 = { v6_information: 'SENTINEL-v6-info-3Lw8', v6_info_key: 'SENTINEL-v6-key-6Yb2' };
+		const { plan, planFile } = fakePlan(
+			{ ...v6, root_password: SENTINEL.root_password },
+			{
+				...FAKE_BASE_ANSWERS,
+				hierarchies: undefined,
+				project: 'existing',
+				project_backup: '/srv/zz.backup',
+				ontologies: 'oh',
+			},
+		);
+		expect(plan.answers.v6_information).toBe(v6.v6_information);
+		expect(planFile.secrets_supplied.v6_information).toBe(true);
+		expect(planFile.secrets_supplied.v6_info_key).toBe(true);
+		// Neither the plan file nor the .env it renders holds one.
+		const written = JSON.stringify(planFile) + JSON.stringify(plan.env);
+		for (const value of Object.values(v6)) expect(written).not.toContain(value);
 	});
 
 	test('the answers are an ALLOW-LIST: a key nobody classified never reaches the plan file', () => {
@@ -177,9 +200,16 @@ describe('install run files — the plan file holds no secret (a)', () => {
 	});
 
 	test('every answer named like a password is classified secret; secret ∪ plain = every answer', () => {
-		const passwordShaped = INSTALL_ANSWER_KEYS.filter((key) => /pass|secret|token/i.test(key));
+		// A switch (reset_root_password) says true or false: it can hold no password.
+		const { answers } = normalizeInstallAnswers({});
+		const passwordShaped = INSTALL_ANSWER_KEYS.filter(
+			(key) => /pass|secret|token/i.test(key) && typeof answers[key] !== 'boolean',
+		);
 		expect(passwordShaped.length).toBeGreaterThanOrEqual(3);
-		expect([...SECRET_ANSWER_KEYS].sort()).toEqual([...passwordShaped].sort());
+		// Secret without the name: what the v6 passwords are decrypted with.
+		expect([...SECRET_ANSWER_KEYS].sort()).toEqual(
+			[...passwordShaped, 'v6_information' as const, 'v6_info_key' as const].sort(),
+		);
 		expect([...SECRET_ANSWER_KEYS, ...PLAIN_ANSWER_KEYS].sort()).toEqual(
 			[...INSTALL_ANSWER_KEYS].sort(),
 		);

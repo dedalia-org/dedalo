@@ -647,6 +647,11 @@ const T2_PSQL_WRITE_CHANNEL: Readonly<Record<string, { writes: number; reason: s
 		reason:
 			'`-f` restore of the vendored install seed (install/db/dedalo_install.pgsql.gz). The seed is COMPILED with every migration applied (install/seed_build.ts; install_seed_manifest_tripwire goes STALE on a new one), so no migration is applied after the restore.',
 	},
+	'src/core/install/project_database.ts': {
+		writes: 1,
+		reason:
+			"the restore of an EXISTING project's own backup into an EMPTY database (refused otherwise), in one transaction. The counted shape is pg_restore writing its script to STDOUT (`-f -`): psql reads it between BEGIN and COMMIT. Nothing else is written but the database's comment.",
+	},
 	'src/core/install/seed_build.ts': {
 		writes: 9,
 		reason:

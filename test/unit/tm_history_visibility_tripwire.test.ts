@@ -465,6 +465,11 @@ describe('TM history visibility tripwire', () => {
 	const AGGREGATE_EXPORTS: Readonly<
 		Record<string, { bindings: readonly string[]; reason: string }>
 	> = {
+		'src/core/install/existing_target.ts': {
+			bindings: ['V7_TABLES'],
+			reason:
+				'the tables a complete v7 project has: its importers ask the catalog (or a backup’s list) whether each EXISTS, never read a row',
+		},
 		'src/core/db/matrix_index_policy.ts': {
 			bindings: ['MATRIX_INDEX_POLICIES'],
 			reason:

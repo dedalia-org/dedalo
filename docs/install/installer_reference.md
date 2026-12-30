@@ -75,6 +75,8 @@ bun run scripts/install.ts \
   [--media-path <dir>] [--socket <path>] [--media-access-mode publication] \
   [--diffusion --mysql-name web_dedalo --mysql-user d] \
   [--mailer --smtp-host smtp.example.org --smtp-user dedalo@example.org] \
+  [--project existing --project-source backup|database --project-backup <file>] \
+  [--project-config none|v7_env|v6_config --project-config-path <path>] [--reset-root-password] [--project-no-media] \
   [--public-host <host[:port]|none>] [--public-protocol https://|http://] [--public-host-keep-private] \
   [--no-update-servers] [--skip-tools] [--plan | --list-ontologies | --list-hierarchies]
 
@@ -94,9 +96,16 @@ meaning.)
 | --- | --- | --- | --- |
 | `--route` | no | `developer` | how this Dédalo runs: `production` (native services, a named instance), `docker` (the compose stack), `trial` (Docker **without** media protection — evaluation only) or `developer` (a git checkout; the behaviour before routes). The route changes the [defaults below](#route-defaults), never what is installed. An unknown route is refused |
 | `--instance` | with `--route production` | — | the instance name on a production host that can carry several: a lowercase letter, then `a-z`, `0-9` or `_`, 28 characters at most, and not one of the names Dédalo already uses beside instance directories (`acme`, `backup`, `backups`, `bun`, `client`, `code`, `egress`, `geoip`, `instances`, `media`, `ontology`, `private`, `release`, `selinux`, `sites`) (it becomes the default service user `ded_<instance>`, the database `dedalo_<instance>` owned by the service user's peer role, a path segment and a systemd instance — see [Several instances on one host](multi_instance.md) and [Production host steps](#production-host-steps)). Refused on any other route |
-| `--db-name` | **yes** (except `production` / `docker` / `trial`, which derive it) | see [Route defaults](#route-defaults) | the **empty** database you created |
+| `--project` | no | `new` | `new`: an empty project from the seed. `existing`: a project that already has a v7 database; see [An existing project](#an-existing-project) |
+| `--project-source` | no | `backup` | with `--project existing`: `backup` (a backup file, restored into a new database) or `database` (the database where it is; not on `docker`) |
+| `--project-backup` | with `--project-source backup` | — | the backup file: a `.backup` file (`pg_dump` custom format, as Dédalo makes them) |
+| `--project-config` | no | `none` | with `--project existing`: where the project's own settings come from — `none` (you answer them), `v7_env` (a v7 `private/.env`) or `v6_config` (the `config/` directory of a v6 installation) |
+| `--project-config-path` | with `--project-config v7_env` / `v6_config` | — | that file or directory |
+| `--project-no-media` | no | off | with `--project existing`: the project has no media files. Without it, its media folder must already be there |
+| `--reset-root-password` | no | off | with `--project existing`: set the root password you give as a new one, instead of checking it as the current one |
+| `--db-name` | **yes** (except `production` / `docker` / `trial`, which derive it) | see [Route defaults](#route-defaults) | the **empty** database you created; with `--project-source database`, the one that holds the project |
 | `--db-user` | **yes** (except `production` / `docker` / `trial`) | see [Route defaults](#route-defaults) | the PostgreSQL user (a login role) Dédalo connects as; it owns the database |
-| `--entity` | **yes** | — | this instance's identifier, e.g. `myentity` |
+| `--entity` | **yes** (except with a carried configuration, [below](#an-existing-project)) | — | this instance's identifier, e.g. `myentity` |
 | root password | **yes** | — | `DEDALO_INSTALL_ROOT_PASSWORD` in the environment, or `--secrets-stdin`; held to the password policy **before anything is written** (see [Secrets](#secrets)) |
 | database password | no | *(empty)* | `DEDALO_INSTALL_DB_PASSWORD`, or `--secrets-stdin`; empty means peer/trust auth over a local socket. `--db-password` still works but warns |
 | `--db-host` | no | `localhost` | a hostname, **or a unix-socket directory** when it starts with `/` (the default used to be `/tmp`; Debian/Ubuntu and RHEL do not put the PostgreSQL socket there) |
@@ -145,7 +154,7 @@ meaning.)
 | `--install-dir` | no | `/home/ded_<i>` | `production`: the install folder — the release tree, `private/` and `backups/` live in it. Any normalized absolute path; created owned by the service user when missing (its parent never changed); an existing one used only when it is the service user's and holds no install, or empty under root-owned parents. Refused on any other route. See [The install folder and the service account](production.md#the-install-folder-and-the-service-account) |
 | `--service-user` | no | `ded_<i>` | `production`: the account the instance runs as — a new name is created (a system account, no login shell), an **existing** account is used as it is and never created or deleted. Refused on any other route |
 | `--service-group` | no | the service user's own group | `production`: the instance's group — on nginx the web server's user joins it, on Apache the instance's own backend account `dw_<i>` (the host's Apache account joins none); a new name is created. Refused on any other route |
-| `--db-mode` | no | `create` | `production`: `create` (the installer creates the role named like the service user — peer authentication, no password at rest — and the database it owns; `--db-user` must then equal the service user) or `existing` (yours, probed with the password you give) |
+| `--db-mode` | no | `create` | `production`: `create` (the installer creates the role named like the service user — peer authentication, no password at rest — and the database it owns; `--db-user` must then equal the service user) or `existing` (yours, which must be empty, probed with the password you give) |
 | `--client-source` | no | `published` | `production`: where the web server serves the client from. `published`: the copy the engine writes to `/srv/dedalo/<i>/client` at every start, so client and engine are always the same version. `code`: the code's own `<install folder>/dedalo/client/dedalo`, with no copy; during an update the new client is served for a moment before the engine restarts. `code` is refused where SELinux is active |
 | `--backup-dir` | no | `<install folder>/backups` | `production`: where the nightly backup units write; written as `DEDALO_BACKUP_DIR=<backup dir>/db`, so the server's own backups use the same directory |
 | `--backup-site-builder` | no | off | `production`: also back up the site-builder store (as root, from the root-owned script copy) |
@@ -222,6 +231,133 @@ container, so the stack's values live in one place (`src/core/install/install_pl
     derives it up front and **refuses the install** if `--app-lang` or
     `--data-lang` is not one of `--langs` — better a clear refusal than an `.env`
     that crash-loops the server on the very next boot.
+
+### An existing project
+
+An existing project is one that already has a Dédalo **v7** database: updated from
+v6, or moved from another server. The installer never decides this by itself: a
+database that holds records is refused unless you say `--project existing`. This is
+not `--db-mode existing`, which only says that you created the (empty) database.
+
+- **Nothing is seeded.** The plan has no seed, ontology or thesaurus step, and
+  `--hierarchies`, `--decline-dependencies` and `--ontology-source` are refused.
+- **The project's own values are never replaced by a default.** With
+  `--project-config none` you must give the entity, the languages (`--langs`,
+  `--app-lang`, `--data-lang`), the time zone, the locale and the ontologies the project
+  uses (`--ontologies`; only the ones you name, no dependency is added, and `default`
+  is refused). With `v7_env` or `v6_config` these come from that configuration, and
+  giving one is refused, `--entity-label` too. Its update servers, media access mode,
+  publication and mail also stay its own: the plan writes none of them unless you give
+  the flag.
+- **A database in place is named by you.** With `--project-source database`,
+  `--db-name` and `--db-user` are required on production too. The Database screen then
+  checks it, reading only ([the checks](#the-database-of-an-existing-project)).
+- **The settings are carried over.** The installer reads the `.env` or the v6
+  configuration, never changes it, and writes the project's keys into the new `.env`.
+  What this host decides (the database connection, paths, sockets) comes from your
+  answers. The Review lists every key carried, replaced or left out, by name and never
+  by value. A v6 constant that Dédalo does not know, or a missing required value,
+  refuses the plan. If the unknown constant is your own, delete its line in a copy of
+  the directory, and name the copy.
+- **Name real paths.** On production the installer runs as root, so it refuses a backup
+  or a configuration that is reached through a symbolic link, and says the real path.
+- **The media must already be in its folder.** Name it with `--media-path`. The service
+  user must be able to read and write it, and on production its group must be able to
+  read it, because the web server does. The installer never copies it, and never
+  changes its owner or mode: it refuses with the command that does. When the service
+  user is new, it only exists once that step has run: run the command it prints, then
+  `--resume`. If the project has no
+  media, give `--project-no-media`. On docker, copy the media into its volume first
+  ([Docker](docker.md#an-existing-project)).
+- **Nothing changes in a database in place before a backup.** The installer makes one,
+  reads it in full to prove that it is good, and prints where it is.
+- **The root password is the project's current one**, checked and not changed,
+  so today's password rules are not applied to it. `--reset-root-password` sets a new
+  one, which must meet them.
+- **Passwords from v6.** If the project's v6 passwords were never converted, give
+  the v6 values `DEDALO_INFORMATION` and `DEDALO_INFO_KEY` as
+  [secrets](#secrets). With `v6_config` they are read from there.
+
+Its engine steps, in place of the seed, ontology, thesaurus and root password steps
+listed below:
+
+| Step | Planned | What it is for |
+| --- | --- | --- |
+| `restore_project_database` | `--project-source backup` | restore the backup into the new database |
+| `backup_project_database` | `--project-source database` | back up the database before anything changes in it |
+| `migrate_tool_config` | `--project-config v6_config` | carry the v6 tool settings over |
+| `migrate_passwords` | always | convert v6 passwords; nothing to do when none is left |
+| `reset_root_pw` | `--reset-root-password` | set the new root password |
+| `check_root_login` | always | check the root password |
+
+On production and docker the plan lists the host steps, and a note names these engine
+steps, which run inside one of them. The backup file is copied into the instance's
+private folder for the restore, and the copy is removed afterwards.
+
+For example, a project moved to a new production server, with its v7 `.env`:
+
+```shell
+read -rsp "The project's root password: " DEDALO_INSTALL_ROOT_PASSWORD; echo; export DEDALO_INSTALL_ROOT_PASSWORD
+sudo --preserve-env=DEDALO_INSTALL_ROOT_PASSWORD sh install.sh -- \
+  --route production --instance prado \
+  --server-name dedalo.example.org --letsencrypt-email ops@example.org \
+  --project existing --project-backup /srv/transfer/dedalo_prado.custom.backup \
+  --project-config v7_env --project-config-path /srv/transfer/.env \
+  --media-path /data/media --execute
+unset DEDALO_INSTALL_ROOT_PASSWORD
+```
+
+**The first start can take long.** Dédalo brings the records up to this release and
+builds their search indexes. For an existing project the installer sets no time limit:
+it waits while the engine runs, and stops at once if the engine cannot start. You can
+interrupt it with Ctrl-C and continue with `--resume`.
+
+**After the install**, run **Update data** in Maintenance if the installer said that it is
+due. It is never run for you.
+
+**Undoing it.** `--abort` removes what the install created and keeps the project: a
+database in place is never reset, and a restored one is dropped only while it is still
+empty. It prints where the backup is. To install again around a database that was kept,
+use `--project-source database` with its name, user and socket, as the abort prints. Once the engine steps are complete, a host
+install is kept as one that has served.
+
+In the interactive installer, **Project** is asked on the first screen (not on
+trial). The Thesauri step is left out. When the settings come from a configuration, so
+are Ontologies, Languages, Publication and Mail.
+
+#### The database of an existing project
+
+For a database in place, the Database screen tells you whether this release can take
+it over. The check only reads; it changes nothing. It refuses:
+
+| The database | What to do |
+| --- | --- |
+| does not exist, is empty, or is not a Dédalo project | check the name; to restore into an empty one, choose the backup file |
+| is on a v6 data version | [migrate it](migrating_from_v6.md) on the v6 installation first |
+| is on a newer data version than this release | install the release that updated it, or a later one |
+| lacks some of the project's tables, its ontology or its root user | the project is not complete, as after a restore that failed part-way: go back to a good backup |
+| is not UTF8, or does not fold accented capitals | move its data into a new database; the refusal shows how to create it |
+| does not belong to the role, or some of its tables or functions do not | run the command the refusal prints, as a PostgreSQL superuser. It runs `install/db/project_ownership.sql`, which gives that one database and its `public` schema to the role |
+| has one of the extensions below outside the schema `public` | run the statement printed |
+| lacks `btree_gin`, `pg_trgm` or `unaccent`, and the role cannot create them | install PostgreSQL's contrib package, or run the statement printed |
+| has tables in other schemas that the role cannot read | let the role use those schemas and read their tables: its backups would fail |
+| is read-only | use the primary server, or turn `default_transaction_read_only` off |
+| has another client connected | stop the Dédalo server that uses it, and close other clients |
+
+When it can be used, the check also tells you its data version and size, and:
+
+- that **Update data** is due after the install, when its data version is older than
+  the release;
+- that root has no password, or still has a v6 one;
+- that it carries the mark of an earlier installation, which is not used;
+- on production, that the disk of the default backup folder (or the one you gave) has
+  less free space than the database's size. The space the first start needs to build
+  its indexes is not estimated.
+
+On production, a connection over the socket without a password is PostgreSQL's *peer*
+login, so the check runs as the service user. That user must already exist; otherwise
+give the role a password. A plan made with flags or an answers file does not run this
+check, and says so in its notes.
 
 ## What the installer does, in order
 
@@ -340,8 +476,8 @@ installer's own affordances.
    fails is a **failed** hierarchy — and a failed hierarchy **fails the install**:
    nothing is sealed.
 16. **`register_tools`** (unless `--skip-tools`).
-17. **`install_finish`** — seals the install, refused unless a root user with a
-    password actually exists. A forged *finish* can never seal a half-built
+17. **`install_finish`** — seals the install, refused unless a root user with an
+    Argon2 password (the only form the login reads) actually exists. A forged *finish* can never seal a half-built
     instance.
 18. **`verify_dev_server`** *(developer route only)* — the install is complete
     only once it serves. The step starts `bun run dev` once in the background,
@@ -710,8 +846,8 @@ reached by peer login over the local socket, so there is no host, port, socket
 or password to ask; **Use an existing one** asks the whole connection.
 Identity also asks **Information** and **Info key**, the install's
 fingerprint: written once to `ts_state.json` and never changed afterwards, used
-only to read passwords migrated from a v6 installation — keep the defaults unless
-you are moving one.
+only to read passwords migrated from a v6 installation — keep the defaults.
+The values of a v6 project are given with the [existing project](#an-existing-project) instead.
 
 What the screens do for you:
 
@@ -1019,7 +1155,8 @@ It is refused, before anything is written, when:
 - a key is unknown — `answers file: unknown key 'x'` (a typo is never ignored);
 - a switch is not a JSON boolean — `answers file: 'diffusion' must be true or false
   (a JSON boolean, without quotes)`;
-- a key is a **secret** (`db_password`, `mysql_password`, `smtp_pass`) —
+- a key is a **secret** (`db_password`, `mysql_password`, `smtp_pass`,
+  `v6_information`, `v6_info_key`) —
   `answers file: '<key>' is a secret and is not accepted in a file — use
   DEDALO_INSTALL_* or --secrets-stdin`. Answer files get copied, mailed and
   committed;
@@ -1031,13 +1168,14 @@ this file from the reviewed answers; read back, it installs the same instance.
 
 ## Secrets
 
-Four secrets can be supplied: the root password (always required), the
-database password, the diffusion (MariaDB) password and the SMTP password.
+The root password is always required. The database password, the diffusion
+(MariaDB) password and the SMTP password are needed when the answers use them. An
+[existing project](#an-existing-project) from v6 can also need its two v6 values.
 Highest precedence first:
 
 1. **`--secrets-stdin`** — one JSON object on standard input, with any of the
-   keys `db_password`, `mysql_password`, `smtp_pass`, `root_password` (an unknown
-   key is refused):
+   keys `db_password`, `mysql_password`, `smtp_pass`, `root_password`,
+   `v6_information`, `v6_info_key` (an unknown key is refused):
 
     ```shell
     printf '%s' '{"root_password":"…","db_password":"…"}' \
@@ -1046,7 +1184,8 @@ Highest precedence first:
 
 2. **The environment** — `DEDALO_INSTALL_ROOT_PASSWORD`,
    `DEDALO_INSTALL_DB_PASSWORD`, `DEDALO_INSTALL_MYSQL_PASSWORD`,
-   `DEDALO_INSTALL_SMTP_PASSWORD`. The installer removes them from its own
+   `DEDALO_INSTALL_SMTP_PASSWORD`, `DEDALO_INSTALL_V6_INFORMATION`,
+   `DEDALO_INSTALL_V6_INFO_KEY`. The installer removes them from its own
    environment as soon as it has read them, so no program it starts inherits
    a `DEDALO_INSTALL_*` variable. The database password does reach the `psql`
    programs the installer starts (they need it to connect); the root, SMTP and
@@ -1054,11 +1193,11 @@ Highest precedence first:
 3. **The command line** — `--root-password`, `--db-password`,
    `--mysql-password`, `--smtp-password`. Still accepted, each with the warning
    `⚠ <flag> on the command line is visible to other users (ps); use
-   DEDALO_INSTALL_* or --secrets-stdin`.
+   DEDALO_INSTALL_* or --secrets-stdin`. The two v6 values have no flag.
 4. **Typed at the prompt** — on a terminal, without `--execute`: the root
    password of a fresh install, the secrets a `--resume` still needs, and every
    password the [interactive installer](#interactive-mode) asks. Hidden, typed
-   twice.
+   twice (an existing project's current root password once).
 
 The interactive installer's connection checks run in a separate short-lived
 process; the one password a check needs is handed to it on its standard input,
@@ -1080,7 +1219,9 @@ come from flags, an answers file or the interactive screens:
 
 | Answer | Rule | Refusal |
 | --- | --- | --- |
-| `db_database`, `db_username`, `entity` | present (`db_username` not on a production install that creates its database: it is the service user) | `<key> is required` |
+| `db_database`, `db_username`, `entity` | present (`entity` not when an existing project's configuration carries it; `db_username` not on a production install that creates its database: it is the service user) | `<key> is required` |
+| `project` | `new` or `existing`; `existing` not on `trial` | `project must be new\|existing` |
+| `project_source`, `project_backup`, `project_config`, `project_config_path`, `reset_root_password`, `project_no_media`, `v6_information`, `v6_info_key` | only with `project existing`; the other rules are in [An existing project](#an-existing-project) | `<key> is only meaningful with project existing` |
 | `install_dir`, `service_user`, `service_group` | production only | `<key> is only meaningful on the production route (route is <r>)` |
 | `install_dir` | a normalized absolute path of two levels or more, plain segments (letters, digits, `.`, `_`, `-`), not a system location (`/etc`, `/usr`, `/run`, `/tmp`, `/root`… or exactly `/home`, `/srv`, `/opt`, `/var`, `/var/lib`, `/var/www`) | `install_dir must be an absolute path`, `install_dir '<v>' must be a normalized absolute path of at least two levels …`, `install_dir '<v>' may contain only letters, digits, '.', '_' and '-' in each segment`, `install_dir '<v>' is a system location (<p>) — choose a folder of its own, e.g. /home/ded_<i>` |
 | `install_dir`, `backup_dir` | outside `/opt/dedalo`, `/var/lib/dedalo-install`, `/var/backups/dedalo-site-builder`, `/srv/dedalo` and the socket's directory; not inside `MEDIA_PATH` (nor, for `backup_dir`, around it) | `<key> '<v>' overlaps <place>, which the installer keeps root-owned or serves to the web — choose a folder outside it` |
@@ -1112,7 +1253,7 @@ come from flags, an answers file or the interactive screens:
 The thesaurus, ontology and declined-dependency refusals described above are
 plan refusals too. Then the database is checked: it must exist
 (`database '<db>' must exist first`), be empty
-(`database '<db>' is not empty (<n> objects, e.g. …) — the installer only installs into an empty database`)
+(`database '<db>' is not empty (<n> objects, e.g. …) — the installer only installs into an empty database; if it holds a Dédalo project, keep it and install it with --project existing (docs/install/installer_reference.md#an-existing-project)`)
 and be owned by the database user the install connects as
 (`the install role does not own database '<db>' — create it with OWNER set to the install user …`):
 the seed restore marks the database as this install's (its comment,

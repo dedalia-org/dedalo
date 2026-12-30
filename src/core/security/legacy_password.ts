@@ -29,7 +29,7 @@
  * logged, never returned to a caller, and never written anywhere.
  */
 
-import { createDecipheriv, createHash } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash } from 'node:crypto';
 import { ARGON2_OPTIONS } from './argon2_params.ts';
 
 export interface LegacyKeyMaterial {
@@ -98,7 +98,6 @@ export function encryptLegacyPasswordForTest(
 	plaintext: string,
 	material: LegacyKeyMaterial,
 ): string {
-	const { createCipheriv } = require('node:crypto') as typeof import('node:crypto');
 	const { key, iv } = deriveKeyIv(material);
 	const cipher = createCipheriv('aes-256-cbc', key, iv);
 	const serialized = `s:${Buffer.byteLength(plaintext, 'utf8')}:"${plaintext}";`;
@@ -117,4 +116,22 @@ export async function rehashLegacyPassword(
 	const plaintext = decryptLegacyPassword(stored, material);
 	if (plaintext === null) return null;
 	return await Bun.password.hash(plaintext, ARGON2_OPTIONS);
+}
+
+/** v6's own constants (never this engine's settings): the seed, its usual value, the pass phrase. */
+const V6_KEY_DEFINES = 'DEDALO_INFO_KEY DEDALO_ENTITY DEDALO_INFORMATION'.split(' ');
+
+/**
+ * What v6 encrypted its passwords with, or null when the config does not say.
+ * DEDALO_INFORMATION has a stock value; the usual seed is the entity's own name. A secret: never printed.
+ */
+export function legacyKeyOf(
+	records: ReadonlyMap<string, { readonly kind: string; readonly value: unknown }>,
+): LegacyKeyMaterial | null {
+	const [seed, entity, information] = V6_KEY_DEFINES.map((name) => {
+		const record = records.get(name);
+		return record?.kind === 'literal' && typeof record.value === 'string' ? record.value : null;
+	});
+	const infoKey = seed ?? entity ?? null;
+	return infoKey === null ? null : { information: information ?? DEFAULT_INFORMATION, infoKey };
 }

@@ -94,7 +94,12 @@ The package is `close_v6_prepare_v7/` in the Dédalo **v6** source tree, under `
 
 ### Prepare the v7 host first
 
-A migrated instance is **not an installer instance**: the installer only installs into an empty database, and a migrated database is not one (see [6.1](#61-do-not-run-the-installer)). Prepare the host by hand instead, with [Install by hand](manual_install.md#a-migrated-v6-host): the packages, the service user and its directories, the pinned Bun runtime and the release, and the empty database and role — its steps from [`host_packages`](manual_install.md#manual-host_packages) to [`host_database`](manual_install.md#manual-host_database). Its engine step is not run: the migration fills the database. The units and the web server come after Phase D verification, as [Phase E](#8-phase-e-run-it-as-a-service).
+There are two ways to set up v7 around the migrated database:
+
+- **With the installer** (recommended). Do Phase A, then go to [6.1](#61-do-not-run-the-installer): it restores the database, carries the configuration over, converts the passwords and sets up the services. It replaces Phases B, C and E and the steps of Phase D before the first start, except for copying the media.
+- **By hand**, with the rest of this page.
+
+By hand, prepare the host with [Install by hand](manual_install.md#a-migrated-v6-host): the packages, the service user and its directories, the pinned Bun runtime and the release, and the empty database and role — its steps from [`host_packages`](manual_install.md#manual-host_packages) to [`host_database`](manual_install.md#manual-host_database). Its engine step is not run: the migration fills the database. The units and the web server come after Phase D verification, as [Phase E](#8-phase-e-run-it-as-a-service).
 
 That page creates a service user first. Which of the two cases you are in decides whether you do so:
 
@@ -393,18 +398,41 @@ If the result is wrong, nothing is destroyed: the previous file is at `.env.bak.
 
 ## 6. Phase D — first v7 boot
 
-### 6.1 Do not run the installer
+### 6.1 With the installer, or by hand {#61-do-not-run-the-installer}
 
-!!! danger "The installer is a fresh-database tool only"
-    Pointed at a migrated database it stops at the seed step:
+**With the installer.** It installs v7 around a project that already has a v7 database, which is what Phase A leaves. Tell it so: choose **Existing project** on the first screen, or give `--project existing`. Then give it:
+
+- **the records**: the dump of the migrated database ([Phase B](#4-phase-b-move-the-database-and-the-media)), named with the ending `.backup`; or, with `--project-source database`, the database where it already is;
+- **the settings**: `--project-config v6_config` with the v6 `config/` directory. It converts them as [Phase C](#5-phase-c-the-config) does, and shows what it carries, replaces and leaves out before it writes anything;
+- **the media**: the folder that holds it, with `--media-path`, copied there completely first;
+- **the current root password**. The v6 passwords are converted with the values in the v6 configuration, so everybody keeps theirs.
+
+```shell
+read -rsp "The project's root password: " DEDALO_INSTALL_ROOT_PASSWORD; echo; export DEDALO_INSTALL_ROOT_PASSWORD
+sudo --preserve-env=DEDALO_INSTALL_ROOT_PASSWORD sh install.sh -- \
+  --route production --instance prado \
+  --server-name dedalo.example.org --letsencrypt-email ops@example.org \
+  --project existing --project-backup /srv/transfer/dedalo_v6_migrated.custom.backup \
+  --project-config v6_config --project-config-path /srv/transfer/dedalo_v6/config \
+  --media-path /data/media --execute
+unset DEDALO_INSTALL_ROOT_PASSWORD
+```
+
+`install.sh` is a copy you downloaded, never the one inside the instance folder.
+
+The full rules are in [An existing project](installer_reference.md#an-existing-project). When it ends, continue with [what happens at boot](#63-start-the-server-what-happens-automatically-at-boot) and [§7](#7-verify).
+
+!!! note "On the server that ran v6"
+    The v6 account usually has the web server's group as its primary group. The installer refuses that group for the service, and prints the commands that give the account a group for this instance. It never changes the account itself. Nothing may be connected to a database used in place: stop v6 and disable its web site first, so that the address is free too. Name the database with `--project-source database --db-name <db> --db-user <role>` in place of `--project-backup`, and give the role's password in `DEDALO_INSTALL_DB_PASSWORD` (keep it with `--preserve-env`). The v6 `config/` directory often holds symbolic links: name the real folder, or a copy.
+
+!!! warning "Without `--project existing` it refuses"
+    The installer never takes a database with records for a new one:
 
     ```text
-    database '<db>' is not empty (<n> objects, e.g. …) — the installer only installs into an empty database
+    database '<db>' is not empty (<n> objects, e.g. …) — the installer only installs into an empty database; if it holds a Dédalo project, keep it and install it with --project existing (docs/install/installer_reference.md#an-existing-project)
     ```
 
-    There is no flag to skip the seed — a migrated host never runs the installer, on purpose. The migrated path is: migrate the config, migrate the passwords, then **start the server**, in that order. Nothing else.
-
-Nothing asks you to install, either: there is no install page. A migrated instance has its database keys set, so the server boots and the normal login serves. (A server that finds none of the four keys refuses to start — exit 78 — and says which file it read.)
+**By hand.** Migrate the config, migrate the passwords, then **start the server**, in that order. A migrated instance has its database keys set, so the server boots and the normal login serves. (A server that finds none of the four keys refuses to start — exit 78 — and says which file it read.)
 
 ### 6.2 Migrate the passwords
 

@@ -122,6 +122,58 @@ export const QUESTION_TEXT: Readonly<Record<string, { label: string; description
 			description:
 				'A short name for this instance (e.g. prado): lowercase letters, digits and _. Its database, role, media and socket derive from it, so several Dédalo instances can share this host.',
 		},
+		project: {
+			label: 'Project',
+			description:
+				'A new, empty project — or one that already has a Dédalo v7 database (updated from v6, or moved from another server).',
+		},
+		project_source: {
+			label: 'Project records',
+			description: 'Where the records of the existing project are.',
+		},
+		project_backup: {
+			label: 'Backup file',
+			description:
+				'The path of the project’s v7 database backup on this machine: a .backup file, as Dédalo makes them (pg_dump custom format).',
+		},
+		project_config: {
+			label: 'Project settings',
+			description:
+				'Where the project’s own settings are: its entity, languages, ontologies, update servers, media access, publication and mail. A setting this server decides (database connection, folders, address) is asked as usual.',
+		},
+		project_config_path: {
+			label: 'Settings path',
+			description: 'The v7 .env file, or the v6 config directory, on this machine.',
+		},
+		ontologies_kept: {
+			label: 'Ontologies of the project',
+			description:
+				'The domain ontologies the project already uses, by code, comma-separated (e.g. oh,tch) — ACTIVE_ONTOLOGY_TLDS in its v7 .env. Name every one: updates are offered for these only. Nothing is installed.',
+		},
+		reset_root_password: {
+			label: 'Set a new root password',
+			description:
+				'No = give the current one and the installer checks it. Yes = the password you type next replaces it.',
+		},
+		project_no_media: {
+			label: 'The project has no media',
+			description:
+				'No = its media folder must already be in place, and the installer checks it (it copies no media). Yes = a new, empty one is made.',
+		},
+		root_password_current: {
+			label: 'Current root password',
+			description:
+				'The root password this project already has; it is checked, not changed. Never written to the plan file, the log or the shell history.',
+		},
+		v6_information: {
+			label: 'v6 DEDALO_INFORMATION',
+			description:
+				'Only for a project updated from v6 whose passwords were never converted: this value from its v6 configuration. Empty otherwise.',
+		},
+		v6_info_key: {
+			label: 'v6 DEDALO_INFO_KEY',
+			description: 'Its pair, from the same v6 configuration. Empty when the one above is.',
+		},
 		install_dir: {
 			label: 'Install folder',
 			description:
@@ -148,6 +200,10 @@ export const QUESTION_TEXT: Readonly<Record<string, { label: string; description
 				'Absolute path of the PostgreSQL socket directory, to connect through it instead of TCP. Empty = TCP.',
 		},
 		db_database: { label: 'Database name', description: 'The database to install into.' },
+		db_database_project: {
+			label: 'Database name',
+			description: 'The database that holds the project.',
+		},
 		db_username: {
 			label: 'Database user',
 			description: 'The PostgreSQL user (a login role) Dédalo connects as; it owns the database.',
@@ -165,7 +221,7 @@ export const QUESTION_TEXT: Readonly<Record<string, { label: string; description
 		information: {
 			label: 'Information',
 			description:
-				'The install fingerprint, written once to ts_state.json and never changed later. The engine only uses it to read passwords migrated from a v6 install; keep the default unless you are moving a v6 installation.',
+				'The install fingerprint, written once to ts_state.json and never changed later. The engine only uses it to read passwords migrated from a v6 install; keep the default: the values of a v6 project are asked with the existing project (docs/install/installer_reference.md#an-existing-project).',
 		},
 		info_key: {
 			label: 'Info key',
@@ -273,7 +329,7 @@ export const QUESTION_TEXT: Readonly<Record<string, { label: string; description
 		db_mode: {
 			label: 'Database',
 			description:
-				'create = the installer creates the role and the database on this host (peer login, no password stored); existing = a database you created, probed as it is.',
+				'create = the installer creates the role and the database on this host (peer login, no password stored); existing = an empty database you created, probed as it is.',
 		},
 		web_server: {
 			label: 'Web server',
@@ -484,6 +540,31 @@ export const OPTION_TEXT = Object.freeze({
 		},
 		false: { label: 'false', description: 'No media access control.' },
 	} as Record<string, { label: string; description: string }>,
+	project: {
+		new: { label: 'New project', description: 'An empty Dédalo with its core ontology.' },
+		existing: {
+			label: 'Existing project',
+			description: 'Keep a project’s records, users and ontologies: nothing is seeded into it.',
+		},
+	} as Record<string, { label: string; description: string }>,
+	project_source: {
+		backup: {
+			label: 'A backup file',
+			description: 'Restored into a new database; the original is not touched (recommended).',
+		},
+		database: {
+			label: 'The database in place',
+			description: 'Used where it is; it is backed up before anything changes in it.',
+		},
+	} as Record<string, { label: string; description: string }>,
+	project_config: {
+		none: { label: 'I will answer', description: 'No configuration file: each setting is asked.' },
+		v7_env: { label: 'A v7 .env', description: 'The private/.env of the v7 server it comes from.' },
+		v6_config: {
+			label: 'A v6 config directory',
+			description: 'The config/ directory of the v6 installation it was updated from.',
+		},
+	} as Record<string, { label: string; description: string }>,
 	client_source: {
 		published: {
 			label: 'Published copy',
@@ -502,7 +583,10 @@ export const OPTION_TEXT = Object.freeze({
 			description:
 				'The role of the service user (peer login) and its database, on this host’s PostgreSQL 18.',
 		},
-		existing: { label: 'Use an existing one', description: 'Probed as it is; nothing is created.' },
+		existing: {
+			label: 'Use an existing one',
+			description: 'It must be empty; nothing is created.',
+		},
 	} as Record<string, { label: string; description: string }>,
 	web_server: {
 		'': { label: 'Detect', description: 'The web server this host has, else nginx.' },
@@ -621,6 +705,17 @@ export const NOTICE_TEXT = Object.freeze({
 	// The clause is the encoding policy's own (database_encoding.ts — RCY-122): a database
 	// created exactly as this says is one the preflight and the boot accept.
 	databasePrerequisite: `The database must exist, be EMPTY and UTF8, owned by the role below (it creates tables, indexes and functions): CREATE DATABASE <name> OWNER <role> ${CREATE_DATABASE_ENCODING_CLAUSE}.`,
+	/** An existing project (existing_project.ts). */
+	projectDatabase:
+		'The database that holds the project. Its records are kept: it is backed up first, and never seeded, emptied or dropped.',
+	projectOntologies:
+		'The project keeps the ontologies it has: none is installed or replaced. Name them so their updates are offered.',
+	projectAdministrator:
+		'The root account of the project is kept. Its password is typed here; the install checks it.',
+	projectMissing: (database: string): string =>
+		`the server answers, but has no database '${database}' — check the name: it must be the database that holds the project`,
+	projectRefusesLogin: (database: string, why: string): string =>
+		`database '${database}' exists, but refuses this login: ${why} — check that the role may connect to it (GRANT CONNECT ON DATABASE, and pg_hba.conf)`,
 	databaseCreated:
 		'The installer creates the role and the database on this host (PostgreSQL 18, peer login over the local socket: no database password is stored).',
 	stackDbPassword:
@@ -684,6 +779,13 @@ export const NOTICE_TEXT = Object.freeze({
 export const REVIEW_TEXT = Object.freeze({
 	route: 'route',
 	instance: 'instance',
+	project: 'project',
+	projectExisting: (records: string): string => `existing · records from ${records}`,
+	projectInPlace: 'the database in place',
+	projectSettings: 'project settings',
+	projectAnswers: 'your answers',
+	projectThesauri: 'unchanged (none installed)',
+	carried: 'from the project’s own configuration',
 	database: 'database',
 	ontologies: 'ontologies',
 	thesauri: 'thesauri',
@@ -703,6 +805,7 @@ export const REVIEW_TEXT = Object.freeze({
 	untested: 'not tested',
 	acknowledged: 'kept untested (acknowledged)',
 	passwordSet: 'root · password set',
+	passwordChecked: 'root · current password given (checked by the run)',
 	passwordMissing: 'root · password NOT set',
 	notWritten: 'not written (engine default)',
 	address: 'address',
