@@ -130,7 +130,10 @@ describe('TOOL_STORES WIDGET', () => {
 		assert.strictEqual(sent[0].source.action, 'set_aside');
 		assert.deepEqual(sent[0].options, { tool: 'tool_export', owner: 'abc123' });
 		assert.isNull(node.querySelector('button'));
-		assert.strictEqual(node.querySelector('.tool_store_kept li').textContent, '/srv/x/.set_aside-1');
+		assert.strictEqual(
+			node.querySelector('.tool_store_kept li').textContent,
+			'/srv/x/.set_aside-1',
+		);
 		node.remove();
 	});
 
