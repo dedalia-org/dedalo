@@ -114,7 +114,11 @@
  *   N. The parts db.yml splits the DB tier into are the WHOLE tier: its matrix is 1/N … N/N
  *      and `mariadb`, the real script run (stubbed) once per part records every check of the
  *      tier exactly once, a value that is no part is refused, `db` fails unless every part
- *      succeeded, and db_parts_total.sh reds a file that no part, or two parts, reported.
+ *      succeeded, and ci_parts_total.sh reds a file that no part, or two parts, reported.
+ *   O. The same for the INSTANCE tier's parts (crawl, phone, rest): the real script, stubbed,
+ *      runs in its parts exactly the commands of the whole tier, each once; every stage that
+ *      has a verdict also names itself in a `took` line, which is what the parts are added
+ *      up against; `instance` fails unless every part succeeded.
  *
  * WHAT IS NOT GATED, and said so rather than pretended: GitHub branch protection is
  * owner-only and unobservable from the repo. The required checks (`ci / hermetic`,
@@ -940,6 +944,9 @@ function drillScript(
 					// …and whole: GitHub's db.yml takes it in parts, which leg N drills itself.
 					DEDALO_CI_DB_PART: undefined,
 					DEDALO_CI_DB_RAN_OUT: undefined,
+					// (the instance tier's parts: leg O)
+					DEDALO_CI_INSTANCE_PART: undefined,
+					DEDALO_CI_INSTANCE_RAN_OUT: undefined,
 					// …and never into the run's log mount: under ci:local --docker the tiers run AT
 					// ONCE and share /ci-out/logs, so a drilled root writing there (instance lanes,
 					// hermetic's daemon logs) truncated the REAL tier's live logs — measured
@@ -980,6 +987,86 @@ function drillScript(
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
+}
+
+interface SplitJob {
+	needs?: string[];
+	if?: string;
+	'continue-on-error'?: unknown;
+	env?: Record<string, string>;
+	strategy?: { 'fail-fast'?: boolean; matrix?: Record<string, string[]> };
+	steps: Array<{
+		run?: string;
+		env?: Record<string, string>;
+		uses?: string;
+		if?: string;
+		'continue-on-error'?: unknown;
+	}>;
+}
+
+/**
+ * How a verdict job could end green, or not run, over a part that is not green. Leg F judges
+ * the jobs that run a tier root; a verdict job runs none. Its condition is a tier's, under
+ * `always()`: after a red part (`success()`) or a run cancelled by hand (`!cancelled()`) it
+ * would be SKIPPED, which passes a required check.
+ */
+function verdictJobFaults(job: SplitJob): string[] {
+	const condition = job.if ?? '';
+	const faults = /^\$\{\{ always\(\) && \(/.test(condition)
+		? skipConditionFaults(condition.replace('always()', '!cancelled()'), job.needs ?? [])
+		: [`its condition is not \`always() && ( … )\`: ${condition}`];
+	for (const holder of [job, ...job.steps])
+		if (holder['continue-on-error'] !== undefined) faults.push('continue-on-error');
+	for (const step of job.steps)
+		if (step.if !== undefined) faults.push(`a step under if: ${step.if}`);
+	return faults;
+}
+
+/**
+ * db.yml's job `<tier>_part` and its parts, once what both split tiers owe is judged:
+ * nothing drops a part (`exclude`, a second axis), a red one stops no other, and job
+ * `<tier>` is their verdict. It runs after a red part too, so its first step must ask.
+ */
+function splitTier(tier: 'db' | 'instance'): { split: SplitJob; parts: string[] } {
+	const { jobs } = Bun.YAML.parse(read('.github/workflows/db.yml')) as {
+		jobs: Record<string, SplitJob>;
+	};
+	const split = jobs[`${tier}_part`] as SplitJob;
+	expect(Object.keys(split.strategy?.matrix ?? {})).toEqual(['part']);
+	expect(split.strategy?.['fail-fast']).toBe(false);
+
+	const verdict = jobs[tier] as SplitJob;
+	expect(verdict.needs).toEqual(['dedupe', `${tier}_part`]);
+	expect(verdictJobFaults(verdict)).toEqual([]);
+	// Controls: each way to make it skip, or to pass over a red, is one fault.
+	const condition = verdict.if as string;
+	const firstStep = (extra: object) => ({
+		...verdict,
+		steps: verdict.steps.map((step, i) => (i === 0 ? { ...step, ...extra } : step)),
+	});
+	for (const weakened of [
+		{ ...verdict, if: undefined },
+		{ ...verdict, if: condition.replace('always() && ', '') },
+		{ ...verdict, if: condition.replace('always()', '!cancelled()') },
+		{ ...verdict, if: condition.replace("github.event_name != 'push' || ", '') },
+		{ ...verdict, 'continue-on-error': true },
+		firstStep({ 'continue-on-error': true }),
+		firstStep({ if: 'false' }),
+	])
+		expect(verdictJobFaults(weakened).length, JSON.stringify(weakened)).toBeGreaterThan(0);
+	const ask = verdict.steps[0] as SplitJob['steps'][number];
+	expect(ask.env).toEqual({ PARTS: `\${{ needs.${tier}_part.result }}` });
+	const answer = (result: string) =>
+		Bun.spawnSync(['bash', '-e', '-c', ask.run as string], {
+			env: { PATH: process.env.PATH ?? '/usr/bin:/bin', PARTS: result },
+			stdout: 'ignore',
+		}).exitCode;
+	expect(answer('success')).toBe(0);
+	for (const red of ['failure', 'cancelled', 'skipped', '']) expect(answer(red)).toBe(1);
+	expect(verdict.steps.at(-1)?.run).toMatch(
+		new RegExp(`^bash scripts/ci_parts_total\\.sh ${tier} \\S+$`),
+	);
+	return { split, parts: split.strategy?.matrix?.part ?? [] };
 }
 
 interface StarterContext {
@@ -1991,27 +2078,13 @@ describe('tier wiring — every gate is reached by a workflow that executes', ()
 
 	// Leg N
 	test("N. db.yml's parts are the whole DB tier, each check once, and `db` is their verdict", () => {
-		type Step = { run?: string; env?: Record<string, string>; uses?: string };
-		type Job = {
-			needs?: string[];
-			env?: Record<string, string>;
-			strategy?: { 'fail-fast'?: boolean; matrix?: Record<string, string[]> };
-			steps: Step[];
-		};
-		const { jobs } = Bun.YAML.parse(read('.github/workflows/db.yml')) as {
-			jobs: Record<string, Job>;
-		};
-		const split = jobs.db_part as Job;
-		const parts = split.strategy?.matrix?.part ?? [];
+		const { split, parts } = splitTier('db');
 		const count = parts.length - 1;
 		expect(count).toBeGreaterThanOrEqual(1);
 		expect(parts).toEqual([
 			...Array.from({ length: count }, (_, i) => `${i + 1}/${count}`),
 			'mariadb',
 		]);
-		// Nothing drops a part (`exclude`, a second axis) and a red one stops no other.
-		expect(Object.keys(split.strategy?.matrix ?? {})).toEqual(['part']);
-		expect(split.strategy?.['fail-fast']).toBe(false);
 		expect(split.env?.DEDALO_CI_DB_PART).toBe('${{ matrix.part }}');
 
 		// THE REAL SCRIPT, once per part.
@@ -2046,30 +2119,85 @@ describe('tier wiring — every gate is reached by a workflow that executes', ()
 		]);
 		const typo = drillScript(script, undefined, undefined, { DEDALO_CI_DB_PART: 'mariabd' });
 		expect(typo.code).toBe(2);
-
-		// THE VERDICT: `db` runs after a red part too, so its first step must ask.
-		const verdict = jobs.db as Job;
-		expect(verdict.needs).toEqual(['dedupe', 'db_part']);
-		const ask = verdict.steps[0] as Step;
-		expect(ask.env).toEqual({ PARTS: '${{ needs.db_part.result }}' });
-		const answer = (result: string) =>
-			Bun.spawnSync(['bash', '-e', '-c', ask.run as string], {
-				env: { PATH: process.env.PATH ?? '/usr/bin:/bin', PARTS: result },
-				stdout: 'ignore',
-			}).exitCode;
-		expect(answer('success')).toBe(0);
-		for (const red of ['failure', 'cancelled', 'skipped', '']) expect(answer(red)).toBe(1);
-		expect(verdict.steps.at(-1)?.run).toMatch(/^bash scripts\/db_parts_total\.sh \S+$/);
 	}, 120_000);
 
-	test('N. db_parts_total.sh reds a file no part reported, or two did', () => {
+	// Leg O
+	test("O. db.yml's parts are the whole instance tier, each stage once, and `instance` is their verdict", () => {
+		const { split, parts } = splitTier('instance');
+		expect(split.env?.DEDALO_CI_INSTANCE_PART).toBe('${{ matrix.part }}');
+		const rel = 'scripts/ci/instance_tier.sh';
+		const script = join(ROOT, rel);
+		const dir = mkdtempSync(join(tmpdir(), 'tier_wiring_instance_parts_'));
+		try {
+			const judged = (part?: string) => {
+				const out = join(dir, `ran-${part ?? 'whole'}.txt`);
+				const run = drillScript(script, undefined, undefined, {
+					DEDALO_CI_INSTANCE_RAN_OUT: out,
+					...(part === undefined ? {} : { DEDALO_CI_INSTANCE_PART: part }),
+				});
+				expect(run.code, `part ${part}${drillTail(run)}`).toBe(0);
+				const lines = run.invocations
+					.filter((inv) => inv.command === 'bun')
+					.map((inv) => inv.argv.join(' '));
+				// What comes before the first stage and after the last is every part's own.
+				const from = lines.indexOf('run test:db:setup') + 1;
+				const to = lines.lastIndexOf('run scripts/ci/suite_mariadb.ts stop');
+				expect(from).toBeGreaterThan(0);
+				expect(to).toBeGreaterThan(from);
+				return {
+					commands: lines.slice(from, to),
+					stages: readFileSync(out, 'utf8').trimEnd().split('\n'),
+				};
+			};
+			const whole = judged();
+			const split3 = parts.map((part) => judged(part));
+			expect(split3.flatMap((part) => part.commands).sort()).toEqual([...whole.commands].sort());
+			expect(split3.flatMap((part) => part.stages).sort()).toEqual([...whole.stages].sort());
+			// Every verdict in the script belongs to a stage that names itself, and all of them
+			// ran: a stage added without its `took` would be missing from every list.
+			const text = read(rel);
+			const lanes = text.slice(
+				text.indexOf('lane_browser() {'),
+				text.indexOf('# ── RUN THE LANES'),
+			);
+			const verdicts = [...lanes.matchAll(/\|\| (\w+)_rc=\$\?/g)].map((m) => m[1] as string);
+			expect(verdicts.length).toBeGreaterThanOrEqual(14);
+			expect(whole.stages).toEqual(verdicts);
+
+			// The real total over the lists the real script left, and one part's list lost.
+			rmSync(join(dir, 'ran-whole.txt'));
+			const total = () =>
+				Bun.spawnSync(['bash', join(ROOT, 'scripts/ci_parts_total.sh'), 'instance', dir], {
+					stdout: 'pipe',
+					stderr: 'pipe',
+				});
+			expect(total().exitCode).toBe(0);
+			rmSync(join(dir, `ran-${parts[0]}.txt`));
+			const lost = total();
+			expect(lost.exitCode).toBe(1);
+			for (const stage of split3[0]?.stages ?? [])
+				expect(lost.stdout.toString()).toContain(`< ${stage}`);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+		// A red stage reds its part; a value that is no part is refused.
+		const red = drillScript(script, undefined, 'run test:crawl --port 4400', {
+			DEDALO_CI_INSTANCE_PART: 'crawl',
+		});
+		expect(red.code).toBe(1);
+		expect(
+			drillScript(script, undefined, undefined, { DEDALO_CI_INSTANCE_PART: 'craw' }).code,
+		).toBe(2);
+	}, 120_000);
+
+	test('N. ci_parts_total.sh reds a file no part reported, or two did', () => {
 		const files = tierFiles(['test/unit', 'test/integration'], ROOT);
 		const dir = mkdtempSync(join(tmpdir(), 'tier_wiring_parts_'));
 		try {
 			const total = (...lists: string[][]) => {
 				for (const [i, list] of lists.entries())
 					writeFileSync(join(dir, `ran-${i}.txt`), list.map((file) => `${file}\n`).join(''));
-				const run = Bun.spawnSync(['bash', join(ROOT, 'scripts/db_parts_total.sh'), dir], {
+				const run = Bun.spawnSync(['bash', join(ROOT, 'scripts/ci_parts_total.sh'), 'db', dir], {
 					stdout: 'pipe',
 					stderr: 'pipe',
 				});

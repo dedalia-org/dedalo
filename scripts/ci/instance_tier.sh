@@ -14,7 +14,7 @@
 # (rule 5 of test/unit/ci_workflow_tripwire.test.ts — a self-hosted job there is
 # RCE on the data host). "Wired" meant "never reached" (P0-1 residual, GATE-02/03/
 # 14/15 of the 2026-08-26 deep audit). This script is their executing home; the
-# `instance` job of .github/workflows/db.yml runs it on every PR and every push to
+# `instance_part` jobs of .github/workflows/db.yml run it on every PR and every push to
 # master/v7, and test/unit/tier_wiring_tripwire.test.ts holds that wiring.
 #
 # WHY A TIER OF ITS OWN, and not two more stages of db_tier.sh. Every gate here
@@ -54,6 +54,16 @@ set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$REPO_ROOT"
 
+# ONE PART, OR THE WHOLE TIER. GitHub's db.yml splits the tier into parts, one job each with
+# its own Postgres and suite database (DEDALO_CI_INSTANCE_PART): `crawl` and `phone`, the two
+# long stages, and `rest`, every other one. Unset = every stage (ci:local). A part runs in one
+# shell; the concurrent lanes are the whole tier's.
+instance_part="${DEDALO_CI_INSTANCE_PART:-}"
+case "$instance_part" in
+'' | crawl | phone | rest) ;;
+*) echo "== instance_tier: RED — DEDALO_CI_INSTANCE_PART='$instance_part' is not crawl, phone or rest"; exit 2 ;;
+esac
+
 # The tier's own name in the composed environment; every other key is shared.
 : "${ENTITY:=ci_instance_tier}"
 export ENTITY
@@ -83,11 +93,11 @@ tier_status=0
 # The stages fall in three LANES that share nothing once each has its own database
 # (measured 2026-10-31, ci:local --docker --instance, per stage: crawl 1170 s, phone
 # 549 s, publication-host agent + engine 441 s, client 145 s, update drills 80 s):
-#   client  — client suite, phone width, the three update drills (one suite DB, in order)
+#   client  — client suite, phone width (tools, pages), the three update drills (one suite DB, in order)
 #   crawl   — the feature crawl (the long pole)
 #   pubhost — the publication-host drills, the probe, the Bun pin (the agent and engine
 #             drills share ONE exec seam and ONE MariaDB lane: in order, never apart)
-# DEDALO_CI_INSTANCE_LANES=1 (the default; GitHub's db.yml) runs them one after another
+# DEDALO_CI_INSTANCE_LANES=1 (the default) runs them one after another
 # in the main shell on the suite database, client lane first. =3 (opt-in: ci:local
 # --instance-lanes 3 — beside the db tier on a 7.6 GiB Docker VM it overran memory, 2026-10-31)
 # runs them CONCURRENTLY, each on its own clone of the suite database
@@ -105,7 +115,15 @@ export DEDALO_CI_CLIENT_PORT=4420
 # pubhost lane's clone when the lanes run concurrently ('' = the suite database).
 mdb_db=""
 
-took() { echo "== instance_tier: TOOK $((SECONDS - t0))s"; }
+# `took <stage>` closes a stage; its name goes to $DEDALO_CI_INSTANCE_RAN_OUT when the key is
+# set (db.yml), where scripts/ci_parts_total.sh adds the parts up against these very lines.
+took() {
+	echo "== instance_tier: TOOK $((SECONDS - t0))s"
+	if [ -n "${1:-}" ] && [ -n "${DEDALO_CI_INSTANCE_RAN_OUT:-}" ]; then
+		mkdir -p "$(dirname "$DEDALO_CI_INSTANCE_RAN_OUT")"
+		echo "$1" >>"$DEDALO_CI_INSTANCE_RAN_OUT"
+	fi
+}
 
 # The EXIT trap, set before ANY stage can start a server (tier_wiring_tripwire leg J;
 # the stop stays the LAST command — chained, never a second trap): a lane still running
@@ -127,7 +145,7 @@ in_lane() {
 	export DEDALO_TS_STATE_PATH="$_lane_tmp/ts_state.json"
 }
 
-lane_client() {
+lane_browser() {
 	# ── STAGE 1 — THE BROWSER CLIENT SUITE ───────────────────────────────────────
 	#
 	# scripts/ci/client_gate.sh starts its OWN server on the suite database, logs in
@@ -141,8 +159,11 @@ lane_client() {
 	client_rc=0
 	bash scripts/ci/client_gate.sh || client_rc=$?
 	[ "$client_rc" -eq 0 ] || { echo "== instance_tier: RED in the client suite (exit $client_rc)"; tier_status=1; }
-	took
+	took client
+	return "$tier_status"
+}
 
+lane_phone() {
 	# ── STAGE 1b — EVERY TOOL AT PHONE WIDTH ─────────────────────────────────────
 	#
 	# scripts/tool_viewport_check.ts: every tool at 360×740 on the same suite database
@@ -153,8 +174,11 @@ lane_client() {
 	phone_rc=0
 	bun run test:tools:phone --port 4410 || phone_rc=$?
 	[ "$phone_rc" -eq 0 ] || { echo "== instance_tier: RED in the tool phone contract (exit $phone_rc)"; tier_status=1; }
-	took
+	took phone
+	return "$tier_status"
+}
 
+lane_updates() {
 	# ── STAGE 1c — THE MAIN PAGES AT PHONE WIDTH ─────────────────────────────────
 	#
 	# scripts/page_viewport_check.ts: login, menu, list, search, record edit, thesaurus,
@@ -165,7 +189,7 @@ lane_client() {
 	pages_rc=0
 	bun run test:pages:phone --port 4415 || pages_rc=$?
 	[ "$pages_rc" -eq 0 ] || { echo "== instance_tier: RED in the page phone contract (exit $pages_rc)"; tier_status=1; }
-	took
+	took pages
 
 	# ── STAGE 2 — THE CODE UPDATER, RELEASE CHANNEL ──────────────────────────────
 	#
@@ -179,7 +203,7 @@ lane_client() {
 	update_rc=0
 	bun run test:update || update_rc=$?
 	[ "$update_rc" -eq 0 ] || { echo "== instance_tier: RED in the release-channel update drill (exit $update_rc)"; tier_status=1; }
-	took
+	took update
 
 	# ── STAGE 3 — THE CODE UPDATER, DEVELOPER CHANNEL ────────────────────────────
 	#
@@ -192,7 +216,7 @@ lane_client() {
 	update_dev_rc=0
 	bun run test:update:dev || update_dev_rc=$?
 	[ "$update_dev_rc" -eq 0 ] || { echo "== instance_tier: RED in the dev-channel update drill (exit $update_dev_rc)"; tier_status=1; }
-	took
+	took update_dev
 
 	# ── STAGE 3b — THE WHOLE UPDATE RUN ACROSS RELEASES ──────────────────────────
 	#
@@ -206,7 +230,15 @@ lane_client() {
 	update_full_rc=0
 	bun run test:update:full || update_full_rc=$?
 	[ "$update_full_rc" -eq 0 ] || { echo "== instance_tier: RED in the full update-run drill (exit $update_full_rc)"; tier_status=1; }
-	took
+	took update_full
+	return "$tier_status"
+}
+
+# The three above, in order: one lane of the concurrent run, on one database.
+lane_client() {
+	lane_browser || tier_status=1
+	lane_phone || tier_status=1
+	lane_updates || tier_status=1
 	return "$tier_status"
 }
 
@@ -222,7 +254,7 @@ lane_crawl() {
 	crawl_rc=0
 	bun run test:crawl --port 4400 || crawl_rc=$?
 	[ "$crawl_rc" -eq 0 ] || { echo "== instance_tier: RED in the feature crawl (exit $crawl_rc)"; tier_status=1; }
-	took
+	took crawl
 	return "$tier_status"
 }
 
@@ -241,7 +273,7 @@ lane_pubhost() {
 	pubhost_rc=0
 	bun run test:media:pubhost || pubhost_rc=$?
 	[ "$pubhost_rc" -eq 0 ] || { echo "== instance_tier: RED in the publication-host media drill (exit $pubhost_rc)"; tier_status=1; }
-	took
+	took pubhost
 
 	# ── STAGE 5 — THE PUBLICATION-HOST AGENT, LIVE ───────────────────────────────
 	#
@@ -261,19 +293,19 @@ lane_pubhost() {
 	agent_mdb_rc=0
 	bun run scripts/ci/suite_mariadb.ts start || agent_mdb_rc=$?
 	[ "$agent_mdb_rc" -eq 0 ] || { echo "== instance_tier: RED in the publication-host agent's suite MariaDB start (exit $agent_mdb_rc)"; tier_status=1; }
-	took
+	took agent_mdb
 	t0=$SECONDS
 	echo "== instance_tier: publication-host agent dependencies"
 	agent_deps_rc=0
 	bun install --frozen-lockfile --cwd publication/host_agent || agent_deps_rc=$?
 	[ "$agent_deps_rc" -eq 0 ] || { echo "== instance_tier: RED in the publication-host agent dependencies (exit $agent_deps_rc)"; tier_status=1; }
-	took
+	took agent_deps
 	t0=$SECONDS
 	echo "== instance_tier: publication-host agent drill (bun run test:pubhost:agent)"
 	agent_rc=0
 	bun run test:pubhost:agent || agent_rc=$?
 	[ "$agent_rc" -eq 0 ] || { echo "== instance_tier: RED in the publication-host agent drill (exit $agent_rc)"; tier_status=1; }
-	took
+	took agent
 
 	# ── STAGE 6 — THE ENGINE SIDE AGAINST THE REAL AGENT ─────────────────────────
 	#
@@ -292,7 +324,7 @@ lane_pubhost() {
 	engine_rc=0
 	bun run test:pubhost:engine || engine_rc=$?
 	[ "$engine_rc" -eq 0 ] || { echo "== instance_tier: RED in the publication-host engine drill (exit $engine_rc)"; tier_status=1; }
-	took
+	took engine
 
 	# ── STAGE — THE PUBLIC-URL PROBE ON LIVE SERVERS (publication host phase 6) ───
 	#
@@ -307,7 +339,7 @@ lane_pubhost() {
 	probe_rc=0
 	bun run test:pubhost:probe || probe_rc=$?
 	[ "$probe_rc" -eq 0 ] || { echo "== instance_tier: RED in the public-URL probe drill (exit $probe_rc)"; tier_status=1; }
-	took
+	took probe
 
 	# ── STAGE — THE BUN HASH TABLE'S SIGNATURE (provision init, Q3) ─────────────────
 	#
@@ -326,12 +358,20 @@ lane_pubhost() {
 	pin_rc=0
 	bun run scripts/ci/bun_pin_hashes.ts --verify || pin_rc=$?
 	[ "$pin_rc" -eq 0 ] || { echo "== instance_tier: RED in the Bun hash table signature (exit $pin_rc)"; tier_status=1; }
-	took
+	took pin
 	return "$tier_status"
 }
 
 # ── RUN THE LANES ───────────────────────────────────────────────────────────────
-if [ "$instance_lanes" -eq 1 ]; then
+if [ "$instance_part" = crawl ]; then
+	lane_crawl || tier_status=1
+elif [ "$instance_part" = phone ]; then
+	lane_phone || tier_status=1
+elif [ "$instance_part" = rest ]; then
+	lane_browser || tier_status=1
+	lane_updates || tier_status=1
+	lane_pubhost || tier_status=1
+elif [ "$instance_lanes" -eq 1 ]; then
 	lane_client || tier_status=1
 	lane_crawl || tier_status=1
 	lane_pubhost || tier_status=1

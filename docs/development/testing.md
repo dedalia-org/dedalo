@@ -353,7 +353,7 @@ the dependency-audit ratchet and the two isolated publication packages. The trip
 need a database run on the hosted `db_part` jobs of `.github/workflows/db.yml`
 (`scripts/ci/db_tier.sh`, against a throwaway service container), together with the whole
 unit and parity tiers; the gates that boot a real server — the browser client suite and the
-two code-update drills — run on its `instance` job (`scripts/ci/instance_tier.sh`). Every
+two code-update drills — run on its `instance_part` jobs (`scripts/ci/instance_tier.sh`). Every
 tripwire is assigned to exactly one of those tiers (`ci_workflow_tripwire` rule 3c), and
 `tier_wiring_tripwire` holds that each tier script is actually run by an executing workflow.
 `scripts/verify.ts` is the developer-environment gate, not a CI tier and run by no

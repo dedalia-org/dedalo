@@ -40,7 +40,7 @@ by a hosted one (`tier_wiring_tripwire` leg B).
 | Workflow | Trigger | Runner | Runs |
 |---|---|---|---|
 | `.github/workflows/ci.yml` | pull_request + push master/v7/nightly | hosted ubuntu, `hermetic` in the CI image (uid 1001) | `dedupe` → `hermetic` (`scripts/ci/hermetic.sh`) and `docker_stack` (`scripts/docker_stack_gate.sh`, on the bare runner: it has Docker, a container job has none) — pulls the stack files' pinned nginx image and runs `install_stack_nginx_native` whole; a skipped case is RED there |
-| `.github/workflows/db.yml` | pull_request + push master/v7/nightly + dispatch | hosted ubuntu, each tier job in the CI image (uid 1001) + a `pgvector` service (digest-pinned) reached as `postgres` | `dedupe` → `db_part` ×5 (`scripts/ci/db_tier.sh`, one part each: builds the suite database from repo-vendored bytes, starts the suite MariaDB target, then its share of, in this order, the unit tier (blocking since 2026-10-02) → the parity tier → the MariaDB tier (blocking — PUB-05, LAST on purpose: see *CI tiers → DB* below; tier_wiring leg K)) → `db` (their verdict: all green, and together every file once), and `instance` (`scripts/ci/instance_tier.sh`: its OWN fresh suite database, then the browser client suite via `scripts/ci/client_gate.sh`, the tool phone contract, both update drills, the publication-host media drill on live Apache + nginx, the publication-host agent drill (the suite MariaDB started for it) and the publication-host engine drill (engine ↔ real agent: pair CLI, panel actions, httpd gating)). Both source `scripts/ci/hosted_env.sh` |
+| `.github/workflows/db.yml` | pull_request + push master/v7/nightly + dispatch | hosted ubuntu, each tier job in the CI image (uid 1001) + a `pgvector` service (digest-pinned) reached as `postgres` | `dedupe` → `db_part` ×5 (`scripts/ci/db_tier.sh`, one part each: builds the suite database from repo-vendored bytes, starts the suite MariaDB target, then its share of, in this order, the unit tier (blocking since 2026-10-02) → the parity tier → the MariaDB tier (blocking — PUB-05, LAST on purpose: see *CI tiers → DB* below; tier_wiring leg K)) → `db` (their verdict: all green, and together every file once), and `instance_part` ×3 (`scripts/ci/instance_tier.sh`, one part each: its OWN fresh suite database, then its share of the browser client suite via `scripts/ci/client_gate.sh`, the tool phone contract, both update drills, the publication-host media drill on live Apache + nginx, the publication-host agent drill (the suite MariaDB started for it) and the publication-host engine drill (engine ↔ real agent: pair CLI, panel actions, httpd gating)) → `instance` (their verdict: all green, and together every stage once). Both source `scripts/ci/hosted_env.sh` |
 | `.github/workflows/nightly.yml` | cron 04:17 UTC daily + dispatch | hosted ubuntu | the TIME-BASED checks the push gate defers: `scripts/ci/audit.ts --force --require-network` with the vendor calendar ON; `image_pin` (`bun run ci:image:pin --check`: the lock is the latest published build); `cosign_pin` (`bun run ci:cosign:pin --check`: `ci/cosign.json` is set and is the latest stable cosign); `report` keeps one `ci-nightly` issue open/updated/closed |
 | `.github/workflows/ci-image.yml` | push master/v7/nightly touching the image definition + weekly cron (cache OFF) + dispatch | hosted ubuntu-24.04 amd64 + arm64 (native, no QEMU) | builds `ci/Dockerfile`, smoke-tests the exact bytes, pushes `ghcr.io/dedalia-org/dedalo-ci` (`fp-<fingerprint>`, `<YYYYMMDD>`, `latest`) as a multi-arch manifest list |
 | `.github/workflows/image-release.yml` | push of a release tag (stable or prerelease) + dispatch (`release` of an existing tag; no dev channel) — never PR or schedule | hosted ubuntu-24.04 amd64 + arm64 (native); `publish` bound to the `image-release` environment | the PRODUCT image (`Dockerfile`): `plan` (refuses a release commit without a successful push run of ci.yml AND db.yml — the full gate) → per-arch `build` from a `git archive` of the release commit + smoke test → `publish` (one index in staging, immutability, cosign keyless sign in staging, then per provisioned registry of `engineering/image_registries.json` a digest-preserving copy + a signature AT that registry's digest, same-digest + `cosign verify` check, record) — see *The product image* |
@@ -515,7 +515,7 @@ remote's level from its URL.
   part. The parts are balanced by `engineering/test_baseline/timings.json` (scheduling only:
   a stale time never changes a verdict; refresh with `bun run test:timings`). Job `db` is
   the verdict: every part succeeded, and the files they reported add up to every test file
-  on disk, each once (`scripts/db_parts_total.sh`). Gate: tier_wiring leg N. `ci:local`
+  on disk, each once (`scripts/ci_parts_total.sh`). Gate: tier_wiring leg N. `ci:local`
   leaves the key unset and runs the whole tier. Before the unit tier it
   starts the suite MariaDB target (`scripts/ci/suite_mariadb.ts start`, stopped by an
   EXIT trap that tier_wiring leg J EXECUTES: a later `trap … EXIT` replacing it, or one
@@ -526,7 +526,12 @@ remote's level from its URL.
   gates ~6 s — dominated by the per-row triggers deriving `matrix_relation_index` and
   `matrix_string_search`; that is also why a `pg_dump` cache is not a free win
   (re-fired triggers + duplicated derived rows).
-- **Instance** (`instance` job, `scripts/ci/instance_tier.sh`): its own FRESH suite
+- **Instance** (`instance_part` jobs, `scripts/ci/instance_tier.sh`). **On GitHub the tier is
+  split** like the DB tier: `DEDALO_CI_INSTANCE_PART` = `crawl`, `phone` (the tools at phone
+  width: the two long stages) or `rest` (every other one). A stage names itself in its `took`
+  line; job `instance` is the verdict: every part succeeded, and the stages they reported are
+  the script's, each once (`scripts/ci_parts_total.sh`). Gate: tier_wiring leg O. `ci:local`
+  leaves the key unset and runs the whole tier. The tier: its own FRESH suite
   database (the unit stage pollutes the fixture the client baseline was measured on),
   then the browser client suite (`scripts/ci/client_gate.sh` → `bun run test:client`:
   own server on the suite DB, real login, pinned diffusion domain + projects fixture,
@@ -1294,7 +1299,7 @@ naming them: the gate is what keeps every reference inside the environment-bound
    exactly those three contexts.
 5. **Timeouts** (owner ruling 2026-12-28: wide margins). A cap is a hang detector, not a
    budget: it stands at no less than about twice the longest complete run. `db_part` 300 min
-   (the whole tier in one job took 99 to 130; re-pin once parts are measured), `instance` 240 (48 to 63; one was cancelled at 60 on
+   (the whole tier in one job took 99 to 130; its parts 8 to 23), `instance_part` 240 (the whole tier in one job 48 to 63; one was cancelled at 60 on
    2026-11-04, cause unestablished), `hermetic` 90 (9 to 16). The same rule one level
    down: a test's limit is at least four times its worst time on a GitHub runner
    (`scripts/lib/test_flags.ts`), where a test takes 1.5 to 4 times the developer
