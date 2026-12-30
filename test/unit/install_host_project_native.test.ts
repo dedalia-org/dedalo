@@ -44,7 +44,7 @@ import {
 import { imageVersionOf, officialRepositories } from '../../src/core/install/host/stack/layout.ts';
 import { buildInstallPlan } from '../../src/core/install/install_plan.ts';
 import { projectConfigOf } from '../../src/core/install/project_config.ts';
-import { buildPlanFile } from '../../src/core/install/run_files_core.ts';
+import { buildPlanFile, redactSecrets } from '../../src/core/install/run_files_core.ts';
 import {
 	asService,
 	composePrefix,
@@ -80,6 +80,8 @@ const VARIANT = HOST_VARIANTS[0] as HostVariant;
 const DB = 'dedalo_demo';
 const MEDIA = '/srv/zz_museum/media';
 const RUN_DIR = '/var/lib/dedalo-install/demo';
+/** The engine child's own record, under the default install folder of `demo`. */
+const ENGINE_RECORD = '/home/ded_demo/private/install/install.state.json';
 const BACKUP = join(scratch, 'zz.backup');
 writeFileSync(BACKUP, 'PGDMP rest of an archive');
 const ENV = join(scratch, 'old.env');
@@ -339,10 +341,15 @@ describe('production', () => {
 	});
 
 	/** A resume or abort whose engine child answers `status`, after a failed engine step. */
-	async function later(mode: 'resume' | 'abort', status: Record<string, unknown>) {
+	async function later(
+		mode: 'resume' | 'abort',
+		status: Record<string, unknown> | null,
+		record = false,
+	) {
 		const host = production({ first: engineFailure() });
 		const { plan, request } = productionProject(CARRIED);
 		await runHost(host, request);
+		if (record) plant(host.root, new Map([[ENGINE_RECORD, '{}']]));
 		const before = loggedCommands(host.root).length;
 		const fed: { argv: string; stdin: string }[] = [];
 		const run = await runHost(host, laterRequest(mode, plan, DB), {
@@ -352,7 +359,11 @@ describe('production', () => {
 						const result = await inner.run(asked);
 						const line = asked.argv.join(' ');
 						if (line.endsWith('--status --json')) {
-							return { ...result, exitCode: 0, stdout: `${JSON.stringify(status)}\n` };
+							if (status === null) return { ...result, exitCode: 1, stdout: '' };
+							const answer = JSON.stringify(status);
+							asked.onStdoutLine?.(answer);
+							// What the real runner keeps once a setting says `false` in a secret's place.
+							return { ...result, exitCode: 0, stdout: redactSecrets(`${answer}\n`, ['false']) };
 						}
 						return result;
 					},
@@ -363,6 +374,7 @@ describe('production', () => {
 			host,
 			run,
 			fed,
+			engine: lines.filter((line) => line.includes('--request-stdin')),
 			copies: lines.filter((line) => line.includes('of=')).length,
 			removals: lines.filter((line) => line.includes('/usr/bin/rm -f -- ')).length,
 		};
@@ -379,6 +391,20 @@ describe('production', () => {
 		expect(complete.removals).toBeGreaterThan(0);
 		const none = await later('abort', { exists: false, outcome: null, failed_step: null });
 		expect(none.removals).toBeGreaterThan(0);
+	});
+
+	test('(h) a record whose answer holds a masked word is resumed, never started again', async () => {
+		const { engine } = await later('resume', { ...FAILED, restored: false });
+		expect(engine).toHaveLength(1);
+		expect(engine[0]).toContain('--resume');
+	});
+
+	test('(h) a record that cannot say what it holds stops a resume and an abort', async () => {
+		for (const mode of ['resume', 'abort'] as const) {
+			const { run, engine } = await later(mode, null, true);
+			expect(engine, mode).toEqual([]);
+			expect(run.outcome.message, mode).toContain('could not say what it holds');
+		}
 	});
 
 	test('(h) an abort is handed the settings; no later run prints a credential', async () => {

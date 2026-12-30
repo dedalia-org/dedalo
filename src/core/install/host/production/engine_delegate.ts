@@ -38,10 +38,12 @@
  * refuses when its database changed since it sealed.
  */
 
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
 import { emit } from '../../../log/emit.ts';
 import { configCarried, engineStepsSummary, existingProject } from '../../existing_project.ts';
 import { HOST_ONLY_ANSWER_KEYS, type InstallAnswers } from '../../install_plan.ts';
-import type { SecretKey } from '../../run_files_core.ts';
+import { type SecretKey, STATE_FILE } from '../../run_files_core.ts';
 import {
 	type ExecCommand,
 	engineSecretKeys,
@@ -58,7 +60,7 @@ import {
 	stageBackup,
 } from '../project_files.ts';
 import { hostRefuse } from '../refuse.ts';
-import { confirmFlags, exec, ran } from './common.ts';
+import { confirmFlags, exec, probeAnswer, ran } from './common.ts';
 
 const stagedPath = (ctx: HostPlanCtx): string => `${ctx.paths.privateDir}/${STAGED_BACKUP}`;
 
@@ -177,13 +179,34 @@ export async function engineStatus(ctx: HostCtx): Promise<EngineStatus | null> {
 		label: 'the engine record',
 		timeoutMs: 120_000,
 	});
-	const result = await ctx.runner.run(requestOf(command, ctx));
-	if (!succeeded(command, result)) return null;
+	return statusIn(await probeAnswer(ctx, command));
+}
+
+/** The record in a child's answer (null: it gave none that can be read). */
+export function statusIn(answer: string | null): EngineStatus | null {
 	try {
-		return JSON.parse(result.stdout.trim().split('\n').at(-1) ?? '') as EngineStatus;
+		return JSON.parse(answer ?? 'null') as EngineStatus | null;
 	} catch {
+		// swallow:probe an answer that is no JSON says nothing: null, which knownStatus judges
 		return null;
 	}
+}
+
+/**
+ * The record a run or an abort acts on. A child that cannot answer is not a child
+ * without a record: when its state file is there, acting as if it were not would start
+ * the engine steps again, or leave them out of an abort.
+ */
+async function knownStatus(ctx: HostCtx): Promise<EngineStatus | null> {
+	const status = await engineStatus(ctx);
+	const file = join(ctx.paths.privateDir, 'install', STATE_FILE);
+	if (status === null && existsSync(ctx.fs.real(file))) {
+		hostRefuse(
+			'install.state_conflict',
+			`the engine steps have a record (${file}) but could not say what it holds — nothing was changed. Ask it as the instance user: ${ctx.paths.bun} run ${ctx.paths.tree}/scripts/install.ts --status --json`,
+		);
+	}
+	return status;
 }
 
 /** One event of the child's stream (--events-jsonl). */
@@ -391,7 +414,7 @@ export function refuseLiveChild(status: EngineStatus | null, where: string): voi
 }
 
 async function runEngine(ctx: HostCtx) {
-	const status = await engineStatus(ctx);
+	const status = await knownStatus(ctx);
 	refuseLiveChild(status, ` as ${ctx.paths.user}`);
 	if (status?.outcome === 'complete') {
 		await dropStagedBackup(ctx, dropCommand(ctx));
@@ -437,7 +460,7 @@ export function abortRequest(
 
 /** The child's own --abort (events as JSON lines: no sentence of its own leaks into the host's). */
 async function undoEngine(ctx: HostCtx): Promise<string> {
-	const status = await engineStatus(ctx);
+	const status = await knownStatus(ctx);
 	if (status === null || !status.exists) {
 		await dropStagedBackup(ctx, dropCommand(ctx));
 		return 'no engine record';

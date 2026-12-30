@@ -61,6 +61,8 @@ describe('a v7 .env', () => {
 			'DEDALO_DEV_MODE=true',
 			'DEDALO_SMTP_PASS=SENTINEL-smtp',
 			'ZZ_NOT_A_KEY=SENTINEL-odd',
+			'IS_A_CODE_SERVER=false',
+			'DEDALO_AGENT_MAX_TOKENS=16000',
 		);
 		expect(read.problems).toEqual([]);
 		expect(read.assignments).toMatchObject({ ENTITY: 'museum', DEDALO_SMTP_PASS: 'SENTINEL-smtp' });
@@ -70,6 +72,9 @@ describe('a v7 .env', () => {
 		}
 		expect(read.leftOut).toContain('ZZ_NOT_A_KEY');
 		expect(read.secrets).toEqual(expect.arrayContaining(['SENTINEL-smtp', 'SENTINEL-db']));
+		// A switch or a number, whatever its name: hiding `false` garbled the child's answers.
+		expect(read.secrets).not.toContain('false');
+		expect(read.secrets).not.toContain('16000');
 		expect(read.boot.DEDALO_SMTP_PASS).toBeUndefined();
 		expect(read.boot.ENTITY).toBe('museum');
 	});

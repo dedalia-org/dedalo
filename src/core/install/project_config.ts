@@ -97,9 +97,13 @@ const BOOT_DOMAINS: ReadonlySet<string> = new Set([
 	'media',
 ]);
 
+/** A switch or a number is no credential, whatever its name (IS_A_CODE_SERVER, …_MAX_TOKENS). */
+const PLAIN_TYPES: ReadonlySet<string> = new Set(['boolean', 'number']);
+
 /** Must its value never reach a screen or a log? */
 const isCredential = (key: string): boolean =>
-	CONFIG_CATALOG[key]?.scope === 'secret' || /CODE|TOKEN|PASS|_KEY/.test(key);
+	CONFIG_CATALOG[key]?.scope === 'secret' ||
+	(/CODE|TOKEN|PASS|_KEY/.test(key) && !PLAIN_TYPES.has(CONFIG_CATALOG[key]?.type ?? ''));
 
 const isMachineKey = (key: string): boolean =>
 	MACHINE_KEYS.has(key) || (MACHINE_PATH.test(key) && !NOT_A_PATH.has(key));

@@ -41,13 +41,14 @@ import {
 	type HostStepDefinition,
 } from '../contract.ts';
 import { requestOf, succeeded } from '../execute.ts';
-import { confirmFlags, probeText, ran } from '../production/common.ts';
+import { confirmFlags, probeAnswer, probeText, ran } from '../production/common.ts';
 import {
 	abortRequest,
 	childFailure,
 	childReport,
 	type EngineStatus,
 	relay,
+	statusIn,
 	stillNeeded,
 } from '../production/engine_delegate.ts';
 import {
@@ -172,12 +173,7 @@ function statusProbe(ctx: HostPlanCtx): ExecCommand {
 
 /** The child's record (null: it could not answer). */
 export async function stackEngineStatus(ctx: HostCtx): Promise<EngineStatus | null> {
-	const text = await probeText(ctx, statusProbe(ctx));
-	try {
-		return JSON.parse(text.trim().split('\n').at(-1) ?? '') as EngineStatus;
-	} catch {
-		return null;
-	}
+	return statusIn(await probeAnswer(ctx, statusProbe(ctx)));
 }
 
 /** The context the child's request is built from: the generated database password joins the secrets. */

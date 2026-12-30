@@ -85,6 +85,23 @@ export async function probeOutput(ctx: HostCtx, command: ExecCommand): Promise<s
 	return succeeded(command, result) ? result.stdout : null;
 }
 
+/**
+ * Run a probe that answers JSON; its last line, or null when it failed or said nothing.
+ * Read AS IT CAME: the kept stdout has every secret value replaced, and one that is a
+ * common word breaks the JSON (a resume once took a garbled record for none). So the
+ * text is only parsed — a caller never prints or stores it.
+ */
+export async function probeAnswer(ctx: HostCtx, command: ExecCommand): Promise<string | null> {
+	let last: string | null = null;
+	const result = await ctx.runner.run({
+		...requestOf(command, ctx),
+		onStdoutLine: (line) => {
+			if (line.trim() !== '') last = line;
+		},
+	});
+	return succeeded(command, result) ? last : null;
+}
+
 /** A verify verdict from a list of (ok, what-is-missing) checks. */
 export function verdictOf(
 	checks: readonly (readonly [boolean, string])[],
