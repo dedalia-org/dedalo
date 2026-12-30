@@ -3644,6 +3644,21 @@
 			"skipped": 0,
 			"assertions": 42
 		},
+		"test/unit/install_existing_project_drill.test.ts": {
+			"tests": 5,
+			"skipped": 0,
+			"assertions": 63
+		},
+		"test/unit/install_existing_project_plan_native.test.ts": {
+			"tests": 75,
+			"skipped": 0,
+			"assertions": 303
+		},
+		"test/unit/install_existing_target_native.test.ts": {
+			"tests": 46,
+			"skipped": 0,
+			"assertions": 168
+		},
 		"test/unit/install_flow_campaign3c_native.test.ts": {
 			"tests": 28,
 			"skipped": 0,
@@ -3698,6 +3713,11 @@
 			"tests": 10,
 			"skipped": 0,
 			"assertions": 54
+		},
+		"test/unit/install_host_project_native.test.ts": {
+			"tests": 14,
+			"skipped": 0,
+			"assertions": 103
 		},
 		"test/unit/install_host_render_tripwire.test.ts": {
 			"tests": 103,
@@ -3784,6 +3804,11 @@
 			"skipped": 0,
 			"assertions": 5
 		},
+		"test/unit/install_operator_file_native.test.ts": {
+			"tests": 3,
+			"skipped": 0,
+			"assertions": 12
+		},
 		"test/unit/install_persist_config.test.ts": {
 			"tests": 33,
 			"skipped": 0,
@@ -3828,6 +3853,16 @@
 			"tests": 22,
 			"skipped": 0,
 			"assertions": 114
+		},
+		"test/unit/install_project_config_native.test.ts": {
+			"tests": 10,
+			"skipped": 0,
+			"assertions": 53
+		},
+		"test/unit/install_project_database_native.test.ts": {
+			"tests": 12,
+			"skipped": 0,
+			"assertions": 91
 		},
 		"test/unit/install_public_host_native.test.ts": {
 			"tests": 82,
