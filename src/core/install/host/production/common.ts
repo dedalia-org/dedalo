@@ -85,10 +85,6 @@ export async function probeOutput(ctx: HostCtx, command: ExecCommand): Promise<s
 	return succeeded(command, result) ? result.stdout : null;
 }
 
-/** A decoded answer with fields. */
-export const isObject = (value: unknown): value is Readonly<Record<string, unknown>> =>
-	typeof value === 'object' && value !== null;
-
 /**
  * Run a probe that answers JSON; its last line parsed, or null when it failed or said none.
  * Read AS IT CAME: the kept stdout has every secret value replaced, and one that is a

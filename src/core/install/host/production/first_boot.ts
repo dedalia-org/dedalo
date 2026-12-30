@@ -15,20 +15,12 @@
  * but never through the site. Read back from the running process, not assumed.
  */
 
+import { isObjectLike } from '../../../concepts/guards.ts';
 import { existingProject } from '../../existing_project.ts';
 import type { ExecCommand, HostCtx, HostPlanCtx, HostStepDefinition } from '../contract.ts';
 import { executeCommands } from '../execute.ts';
 import { hostRefuse } from '../refuse.ts';
-import {
-	exec,
-	isObject,
-	probeAnswer,
-	probeText,
-	ran,
-	resetFailed,
-	systemctl,
-	verdictOf,
-} from './common.ts';
+import { exec, probeAnswer, probeText, ran, resetFailed, systemctl, verdictOf } from './common.ts';
 import { ENGINE_DOMAIN, selinuxApplies } from './selinux.ts';
 import { serverUnit } from './units.ts';
 
@@ -76,7 +68,7 @@ export function bootStatusProbe(ctx: HostPlanCtx): ExecCommand {
 /** The pending migrations (null: the census did not answer). */
 async function pendingMigrations(ctx: HostCtx): Promise<string[] | null> {
 	const answer = await probeAnswer(ctx, bootStatusProbe(ctx));
-	return isObject(answer) && Array.isArray(answer.pending) ? answer.pending.map(String) : null;
+	return isObjectLike(answer) && Array.isArray(answer.pending) ? answer.pending.map(String) : null;
 }
 
 async function healthy(ctx: HostCtx): Promise<boolean> {

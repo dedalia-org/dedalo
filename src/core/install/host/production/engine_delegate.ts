@@ -40,6 +40,7 @@
 
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { isObjectLike } from '../../../concepts/guards.ts';
 import { emit } from '../../../log/emit.ts';
 import { configCarried, engineStepsSummary, existingProject } from '../../existing_project.ts';
 import { HOST_ONLY_ANSWER_KEYS, type InstallAnswers } from '../../install_plan.ts';
@@ -60,7 +61,7 @@ import {
 	stageBackup,
 } from '../project_files.ts';
 import { hostRefuse } from '../refuse.ts';
-import { confirmFlags, exec, isObject, probeAnswer, ran } from './common.ts';
+import { confirmFlags, exec, probeAnswer, ran } from './common.ts';
 
 const stagedPath = (ctx: HostPlanCtx): string => `${ctx.paths.privateDir}/${STAGED_BACKUP}`;
 
@@ -184,7 +185,7 @@ export async function engineStatus(ctx: HostCtx): Promise<EngineStatus | null> {
 
 /** The live process a status names, or null. */
 function runningIn(value: unknown): EngineStatus['running'] {
-	if (!isObject(value) || typeof value.pid !== 'number') return null;
+	if (!isObjectLike(value) || typeof value.pid !== 'number') return null;
 	return { pid: value.pid, started_at: String(value.started_at) };
 }
 
@@ -192,7 +193,7 @@ const OUTCOMES = ['in_progress', 'complete', 'aborted'] as const;
 
 /** The record in a child's answer (null: none that can be read — it always says `exists`). */
 export function statusIn(answer: unknown): EngineStatus | null {
-	if (!isObject(answer) || typeof answer.exists !== 'boolean') return null;
+	if (!isObjectLike(answer) || typeof answer.exists !== 'boolean') return null;
 	const { needs } = answer;
 	return {
 		exists: answer.exists,
